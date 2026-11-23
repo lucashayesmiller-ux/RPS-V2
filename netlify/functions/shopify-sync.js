@@ -47,6 +47,7 @@ exports.handler = async (event) => {
   const domain = process.env.SHOPIFY_DOMAIN;
   const token = process.env.SHOPIFY_ADMIN_TOKEN;
   const keyword = (process.env.SHOPIFY_RENTAL_KEYWORD || "rental").toLowerCase();
+  const deliveryKeyword = (process.env.SHOPIFY_DELIVERY_KEYWORD || "delivery").toLowerCase();
 
   if (!supabaseUrl || !supabaseKey) {
     return { statusCode: 503, body: JSON.stringify({ error: "Supabase isn't configured yet (missing SUPABASE_URL / SUPABASE_ANON_KEY)." }) };
@@ -67,7 +68,7 @@ exports.handler = async (event) => {
 
   try {
     const orders = await fetchShopifyOrders(domain, token);
-    const mapped = orders.flatMap((o) => mapOrderToRentals(o, keyword));
+    const mapped = orders.flatMap((o) => mapOrderToRentals(o, keyword, deliveryKeyword));
 
     let synced = 0;
     const errors = [];

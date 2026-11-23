@@ -80,6 +80,7 @@ exports.handler = async (event) => {
   const staffEmail = process.env.STAFF_EMAIL;
   const staffPassword = process.env.STAFF_PASSWORD;
   const keyword = (process.env.SHOPIFY_RENTAL_KEYWORD || "rental").toLowerCase();
+  const deliveryKeyword = (process.env.SHOPIFY_DELIVERY_KEYWORD || "delivery").toLowerCase();
 
   // Always ack 200 from here on for anything that isn't a config problem —
   // returning 4xx/5xx makes Shopify retry the same order repeatedly, and
@@ -90,7 +91,7 @@ exports.handler = async (event) => {
     return { statusCode: 200, body: JSON.stringify({ ok: true, warning: "Backend not configured — order not saved, manual sync will catch it later" }) };
   }
 
-  const mapped = mapOrderToRentals(order, keyword);
+  const mapped = mapOrderToRentals(order, keyword, deliveryKeyword);
   if (mapped.length === 0) {
     return { statusCode: 200, body: JSON.stringify({ ok: true, skipped: "no rental line items" }) };
   }

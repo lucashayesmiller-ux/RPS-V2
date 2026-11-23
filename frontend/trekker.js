@@ -68,7 +68,7 @@ var RENTALS=[
    STATE
 ═══════════════════════════════════════════════════ */
 var rentals=[];
-var selectedId=null,currentView="rentals",searchQuery="",filterStatus="all",pin="";
+var selectedId=null,currentView="rentals",searchQuery="",filterStatus="all",filterSeasonal="all",pin="";
 
 /* ═══════════════════════════════════════════════════
    DATA LAYER — talks to Supabase directly (publishable
@@ -83,6 +83,9 @@ function rowToClient(row){
     package: row.package, status: row.status, order: row.order_number, isShopify: row.is_shopify,
     shopifyOrderId: row.shopify_order_id, shopifyLineItemId: row.shopify_line_item_id,
     startDate: row.start_date, endDate: row.end_date, startISO: row.start_iso||null, endISO: row.end_iso||null, days: row.days,
+    isSeasonal: !!row.is_seasonal, ageGroup: row.age_group||null,
+    shopifyProductId: row.shopify_product_id||null, shopifyVariantId: row.shopify_variant_id||null,
+    isDelivery: !!row.is_delivery, deliveryAddress: row.delivery_address||null,
     phone: row.phone, email: row.email, waiver: row.waiver, isMinor: row.is_minor,
     isReturning: row.is_returning, isOverdue: row.is_overdue, din: row.din, weight: row.weight,
     heightFt: row.height_ft, heightIn: row.height_in, shoe: row.shoe, bsl: row.bsl, age: row.age,
@@ -98,7 +101,14 @@ function clientToRow(r){
     is_shopify: !!r.isShopify,
     shopify_order_id: r.shopifyOrderId?String(r.shopifyOrderId):null,
     shopify_line_item_id: r.shopifyLineItemId?String(r.shopifyLineItemId):null,
-    start_date: r.startDate||null, end_date: r.endDate||null, start_iso: r.startISO||null, end_iso: r.endISO||null, days: r.days||1,
+    start_date: r.startDate||null, end_date: r.endDate||null, start_iso: r.startISO||null, end_iso: r.endISO||null,
+    // r.days||1 would silently turn an intentional seasonal `null` back
+    // into 1 — explicit null check preserves it instead (mirrors the same
+    // fix in netlify/functions/_lib/mapping.js).
+    days: r.days===null ? null : (r.days||1),
+    is_seasonal: !!r.isSeasonal, age_group: r.ageGroup||null,
+    shopify_product_id: r.shopifyProductId||null, shopify_variant_id: r.shopifyVariantId||null,
+    is_delivery: !!r.isDelivery, delivery_address: r.deliveryAddress||null,
     phone: r.phone||null, email: r.email||null, waiver: !!r.waiver, is_minor: !!r.isMinor,
     is_returning: !!r.isReturning, is_overdue: !!r.isOverdue,
     din: (r.din===undefined||r.din==="")?null:r.din,
@@ -295,6 +305,7 @@ function renderRentalsView(){
   c.innerHTML=
     '<div class="datebar"><div class="date-indicator"></div><span class="date-label">Today: '+todayStr+'</span>'+
     '<button class="filter-btn" onclick="cycleFilter()">'+(filterStatus==="all"?"All ▾":filterStatus==="active"?"Active ▾":"Returned ▾")+'</button>'+
+    '<button class="filter-btn" onclick="cycleSeasonalFilter()">'+(filterSeasonal==="all"?"All Types ▾":filterSeasonal==="seasonal"?"Seasonal ▾":"Regular ▾")+'</button>'+
     '<button class="new-btn" onclick="openNewRentalModal()"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>New</button></div>'+
     '<div class="stats-bar">'+
       '<div class="stat-cell"><div class="stat-n">'+s.out+'</div><div class="stat-l">Out</div></div>'+
@@ -326,6 +337,8 @@ function renderCard(r){
          r.status==="overdue"?'<span class="badge badge-overdue">OVERDUE</span>':
          '<span class="badge badge-returned">Returned</span>';
   var pb='<span class="badge badge-pickup"><svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Pickup</span>';
+  var qb=r.isSeasonal?'<span class="badge" style="background:#1864ab;color:#fff;">SEASONAL'+(r.ageGroup?" · "+r.ageGroup.toUpperCase():"")+'</span>':"";
+  var db=r.isDelivery?'<span class="badge" style="background:#e8590c;color:#fff;">🚚 DELIVERY</span>':"";
   var wb=r.waiver?'<span class="badge badge-waiver"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Waiver</span>':'<span class="badge badge-nowaiver"><svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>No Waiver</span>';
   var rb=r.isReturning?'<span class="badge badge-returning"><svg viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>Returning</span>':"";
   var mb=r.isMinor?'<span class="badge badge-minor">👤 Minor</span>':"";
@@ -346,8 +359,8 @@ function renderCard(r){
     '</div>':"";
   return'<div class="rcard'+sel+'" id="rcard-'+r.id+'" onclick="selectRental('+r.id+')">'+
     '<div class="rcard-top"><div><div class="rcard-name">'+r.name+'</div><div class="rcard-pkg">'+r.package+'</div></div>'+ot+'</div>'+
-    '<div class="rcard-badges">'+sb+pb+rb+wb+mb+'</div>'+
-    '<div class="rcard-info"><div class="rcard-info-row"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'+r.startDate+' → '+r.endDate+' · '+r.days+' day'+(r.days!==1?'s':'')+'</div>'+ct+'</div>'+
+    '<div class="rcard-badges">'+qb+db+sb+pb+rb+wb+mb+'</div>'+
+    '<div class="rcard-info"><div class="rcard-info-row"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'+r.startDate+' → '+r.endDate+(r.isSeasonal?'':' · '+r.days+' day'+(r.days!==1?'s':''))+'</div>'+ct+'</div>'+
     '<div class="rcard-actions">'+pa+'</div>'+sa+'</div>';
 }
 
@@ -521,8 +534,11 @@ function openProfile(id){
     '<button class="topbar-btn" onclick="openStatusModal('+r.id+')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg></button></div>'+
     '<div class="detail-body">'+
       '<div class="detail-section"><div class="detail-section-title">Rental Info</div>'+
-        row("Status",r.status.charAt(0).toUpperCase()+r.status.slice(1))+row("Dates",r.startDate+" → "+r.endDate)+row("Duration",r.days+" day"+(r.days!==1?"s":""))+
-        row("Pickup","Anytime 8:00am–9:30pm")+row("Waiver",'<span style="color:'+(r.waiver?"#2f9e44":"#e03131")+'">'+(r.waiver?"✓ Signed":"Not signed")+'</span>')+
+        row("Status",r.status.charAt(0).toUpperCase()+r.status.slice(1))+row("Dates",r.startDate+" → "+r.endDate)+
+        (r.isSeasonal?row("Type",'<span style="color:#1864ab;font-weight:600;">SEASONAL'+(r.ageGroup?" ("+r.ageGroup+")":"")+'</span>'):row("Duration",r.days+" day"+(r.days!==1?"s":"")))+
+        row("Pickup","Anytime 8:00am–9:30pm")+
+        (r.isDelivery?row("Delivery Address",r.deliveryAddress||'<span style="color:#e03131;">Not captured — check Shopify order directly</span>'):"")+
+        row("Waiver",'<span style="color:'+(r.waiver?"#2f9e44":"#e03131")+'">'+(r.waiver?"✓ Signed":"Not signed")+'</span>')+
         (r.isMinor?row("Guardian",r.notes||"Not recorded"):"")+
       '</div>'+
       '<div class="detail-section"><div class="detail-section-title">Measurements</div>'+
@@ -661,18 +677,28 @@ function confirmWaiver(){
 ═══════════════════════════════════════════════════ */
 function onSearch(v){searchQuery=v.toLowerCase();var l=document.getElementById("rental-list");if(l)l.innerHTML=renderRentalList();}
 function cycleFilter(){var c={all:"active",active:"returned",returned:"all"};filterStatus=c[filterStatus]||"all";renderRentalsView();}
+function cycleSeasonalFilter(){var c={all:"seasonal",seasonal:"regular",regular:"all"};filterSeasonal=c[filterSeasonal]||"all";renderRentalsView();}
 function getFilteredRentals(){
   var today=todayISO();
   // Exclude historical and incomplete rentals from the operational dashboard.
-  // A rental only appears if: it is returned OR it has valid ISO dates with endISO >= today.
+  // A rental only appears if: it is returned OR it has valid ISO dates with endISO >= today
+  // (seasonal rentals are always "operational" until returned — see isOperational()).
   var r=rentals.filter(function(x){return x.status==="returned"||isOperational(x,today);});
   if(searchQuery)r=r.filter(function(x){return x.name.toLowerCase().includes(searchQuery)||(x.order&&x.order.toLowerCase().includes(searchQuery))||x.package.toLowerCase().includes(searchQuery);});
   if(filterStatus==="active")r=r.filter(function(x){return x.status!=="returned";});
   else if(filterStatus==="returned")r=r.filter(function(x){return x.status==="returned";});
+  if(filterSeasonal==="seasonal")r=r.filter(function(x){return x.isSeasonal;});
+  else if(filterSeasonal==="regular")r=r.filter(function(x){return !x.isSeasonal;});
   return r;
 }
 function todayISO(){var d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 function isOperational(r,today){
+  // Seasonal rentals have no end date by design (customer keeps the
+  // equipment all season) — endISO is deliberately null for these, not
+  // missing data. Without this exception, a seasonal rental would sync
+  // correctly but then silently disappear from the operational view,
+  // since the check below requires a real endISO for everything else.
+  if(r.isSeasonal)return r.status!=="returned";
   // A rental is operational (visible in the active queue) only when it has
   // valid ISO dates AND has not already ended. Missing end date = NOT operational.
   if(!r.startISO||!r.endISO)return false;

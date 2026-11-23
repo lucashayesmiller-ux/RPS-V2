@@ -196,3 +196,67 @@ broken.
 npm install
 npx netlify dev
 ```
+
+## Seasonal rentals — four products, season-long lifecycle
+
+Rick's now sells four seasonal rental products through the Seasonal
+Rentals page: Adult Seasonal Ski, Adult Seasonal Snowboard, Kids
+Seasonal Ski, Kids Seasonal Snowboard. These import into RPS as rentals
+like any other Shopify order — same statuses, same DIN/equipment setup
+workflow, same manual sync and webhook paths. Two new columns
+(`is_seasonal`, `age_group`) plus `shopify_product_id`/`shopify_variant_id`
+are the only schema additions; everything else is reused.
+
+**Identification**: centralized in `netlify/functions/_lib/shopify-mapping.js`
+(`isSeasonalRentalItem`, `getSeasonalRentalType`). SKU is the preferred
+signal, configurable via `SHOPIFY_SEASONAL_SKU_MAP` — until real SKUs are
+set there, detection falls back to product title, which is actually
+unambiguous for the current 4-product catalog (each title names both age
+group and equipment type directly, e.g. "Kids Seasonal Snowboard Rental").
+
+**Customer sizing data**: seasonal checkout is assumed to use the same
+Infinite Options property pattern already proven for short-term rentals
+(age/height/weight/ability/shoe-size, suffixed per-product) — the
+existing generic property-normalization logic (`normalizeProps`) already
+extracts these with zero seasonal-specific code, *if* Infinite Options is
+actually used the same way for seasonal checkout. **This is unverified
+against a real seasonal order** — none was available to check against
+when this was built. Same lesson as every other Shopify integration
+point in this project: send one real seasonal order through once it
+exists, and this gets confirmed or corrected quickly rather than assumed.
+
+**Adult/kids consistency**: the Shopify product is always the
+classification authority — customer-entered age is never used to
+silently reclassify a rental. If a Kids-product rental has an entered
+age of 16+, it's flagged in the rental's notes for staff to confirm at
+setup, not auto-changed.
+
+**No short-term due date**: seasonal rentals get `end_date: "End of
+Season"` and `days/end_iso: null`, by design, not missing data.
+`isOperational()` in `frontend/trekker.js` has an explicit seasonal
+exception for this — without it, a seasonal rental would sync correctly
+and then silently disappear from the main view, since the normal
+operational check requires a real end date. Status-based overdue
+(`setStatus(id,'overdue')`) was already fully manual before this
+change — nothing anywhere auto-computes overdue from dates — so
+seasonal rentals were never at risk of being auto-flagged overdue in the
+first place.
+
+**Lifecycle**: identical states to a regular rental — `setup` (Needs
+Setup) → `out` (picked up) → `returned`, at season's end. No new status
+values were needed.
+
+**Staff workflow for an incoming seasonal order**: open the rental
+(marked SEASONAL + age group in the card badge and detail view) → run
+the existing DIN/equipment setup workflow exactly as for any rental,
+confirming/overriding whatever sizing data came from Shopify → mark
+Out when the customer picks up → mark Returned at season's end via the
+existing return flow.
+
+**Filtering**: a second filter toggle (All Types / Seasonal / Regular)
+sits next to the existing status filter, so seasonal rentals are easy to
+locate during a busy setup rush without disrupting the existing filter.
+
+**Migration**: run `supabase/migration-add-seasonal.sql` once, in
+addition to `schema.sql` and `migration-add-iso-dates.sql` if not
+already run. Safe to re-run.

@@ -22,6 +22,96 @@ function isRentalLineItem(li, keyword) {
   return t.includes(keyword);
 }
 
+// Visibility only — not a full delivery-management system (no driver
+// capacity, no zone blocking). shipping_lines[].title is a real, stable
+// Shopify field (how Local Delivery vs Local Pickup is recorded at
+// checkout), but the exact text Rick's checkout produces isn't verified
+// against a real delivery order yet — adjust SHOPIFY_DELIVERY_KEYWORD if
+// it turns out to say something other than "delivery".
+function isDeliveryOrder(order, deliveryKeyword) {
+  const lines = order.shipping_lines || [];
+  return lines.some((l) => (l.title || "").toLowerCase().includes(deliveryKeyword));
+}
+
+function formatAddress(addr) {
+  if (!addr) return null;
+  return [addr.address1, addr.address2, addr.city, addr.province, addr.zip]
+    .filter(Boolean).join(", ");
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   SEASONAL RENTALS — Adult/Kids Seasonal Rental products (Ski/Snowboard
+   variants). Centralized here, not duplicated elsewhere.
+
+   Primary signal is SKU — stable even if a title gets edited later in
+   Shopify Admin. Title is only a fallback, per the explicit instruction
+   not to rely on title alone. Configurable via env var so the real SKU
+   list can be corrected without a code change if it turns out incomplete
+   once real Kids-variant orders exist — same pattern as
+   SHOPIFY_RENTAL_KEYWORD elsewhere in this file.
+═══════════════════════════════════════════════════════════════════════ */
+// Seasonal catalog changed from "2 products with Ski/Snowboard variants"
+// to "4 separate products" (Adult Seasonal Ski, Adult Seasonal Snowboard,
+// Kids Seasonal Ski, Kids Seasonal Snowboard) partway through this
+// project — this SKU map reflects the CURRENT 4-product structure. Real
+// SKUs for these four products weren't available when this was written
+// (no confirmed order to check against, per "do not guess" — title-based
+// detection below is the real working mechanism right now, SKU matching
+// is the preferred override once real SKUs exist). Configure via
+// SHOPIFY_SEASONAL_SKU_MAP as "SKU:adult:ski,SKU:kids:snowboard,..." to
+// correct this centrally without touching code.
+function getSeasonalSkuMap() {
+  const raw = process.env.SHOPIFY_SEASONAL_SKU_MAP || "";
+  const map = {};
+  raw.split(",").forEach((entry) => {
+    const [sku, ageGroup, equipmentType] = entry.split(":").map((s) => (s || "").trim());
+    if (sku && ageGroup && equipmentType) {
+      map[sku.toUpperCase()] = { ageGroup: ageGroup.toLowerCase(), equipmentType: equipmentType.toLowerCase() === "snowboard" ? "Snowboard" : "Ski" };
+    }
+  });
+  return map;
+}
+
+function isSeasonalRentalItem(lineItem) {
+  const sku = (lineItem.sku || "").toUpperCase();
+  if (getSeasonalSkuMap()[sku]) return true;
+  // Fallback — title alone is actually unambiguous for the current
+  // 4-product catalog (each product's title names both age group and
+  // equipment type directly), unlike the earlier 2-product/variant
+  // structure where title alone wasn't enough. Still a fallback, not the
+  // preferred signal, per "prefer stable SKUs over titles" — becomes
+  // secondary again the moment real SKUs are configured above.
+  const title = (lineItem.title || "").toLowerCase();
+  return title.includes("seasonal") && title.includes("rental");
+}
+
+// Ski vs snowboard: checks variant_title too, not just title — a holdover
+// safety net from when equipment type lived in the variant rather than
+// the product title. Harmless and still correct now that the 4-product
+// catalog puts it in the title directly; costs nothing to keep checking
+// both in case a future seasonal product reintroduces variants.
+function isSnowboardLineItem(lineItem) {
+  const t = ((lineItem.title || "") + " " + (lineItem.variant_title || "")).toLowerCase();
+  return t.includes("snowboard");
+}
+
+function getSeasonalRentalType(lineItem) {
+  const sku = (lineItem.sku || "").toUpperCase();
+  const mapped = getSeasonalSkuMap()[sku];
+  const title = (lineItem.title || "").toLowerCase();
+  return {
+    seasonal: isSeasonalRentalItem(lineItem),
+    // SKU map wins when configured; title fallback otherwise — never
+    // inferred from customer-provided age, per the explicit instruction
+    // that the Shopify product is the sole classification authority.
+    ageGroup: mapped ? mapped.ageGroup : (title.includes("kids") ? "kids" : "adult"),
+    equipmentType: mapped ? mapped.equipmentType : (isSnowboardLineItem(lineItem) ? "Snowboard" : "Ski"),
+    packageType: lineItem.variant_title || null,
+    shopifyProductId: lineItem.product_id ? String(lineItem.product_id) : null,
+    shopifyVariantId: lineItem.variant_id ? String(lineItem.variant_id) : null
+  };
+}
+
 // Strips a trailing "-xxxx" suffix token and checks the result against
 // KNOWN_BASE_KEYS — robust to suffix typos (e.g. real data had
 // "liab-agree-SRSR" where every sibling property used "-SRSP").
@@ -135,7 +225,12 @@ function mapGroupToRental(order, group) {
 
   const pkg       = primary.lineItem.title || "Rental";
   const equipment = group.map((g) => g.lineItem.title || "Rental");
-  const isSnow    = equipment.some((t) => t.toLowerCase().includes("snowboard"));
+  // Checks both title AND variant_title now — seasonal products only put
+  // "Snowboard" in the variant ("Ski Package" / "Snowboard Package"),
+  // never in the product title itself. Existing short-term products say
+  // it in the title directly too, so this stays correct for those — this
+  // is strictly a fix, not a behavior change for non-seasonal rentals.
+  const isSnow    = group.some((g) => isSnowboardLineItem(g.lineItem));
 
   const ability      = props["ability"] || "";
   const waiverAgreed = !!(props["liab-agree"] && props["return-agreement"]);
@@ -148,6 +243,19 @@ function mapGroupToRental(order, group) {
     }
   });
 
+  const seasonalInfo = getSeasonalRentalType(primary.lineItem);
+  if (seasonalInfo.seasonal) {
+    noteParts.push("Seasonal rental — customer keeps equipment for the season, no short-term return date.");
+    // Shopify's product choice is the sole classification authority — age
+    // is never used to silently reclassify adult vs kids. If it looks
+    // inconsistent (kids product, age 16+), flag it for a staff look
+    // instead of guessing which one is wrong.
+    const customerAge = numOrNull(props["age"]);
+    if (seasonalInfo.ageGroup === "kids" && customerAge !== null && customerAge >= 16) {
+      noteParts.push("⚠ Review: purchased as Kids but entered age " + customerAge + " — confirm with customer at setup.");
+    }
+  }
+
   // ── Dates ───────────────────────────────────────────────────────────────
   // startISO: YYYY-MM-DD used for date comparisons (never null if we have any date)
   // startDate: "Apr 7" display string for the UI
@@ -155,6 +263,16 @@ function mapGroupToRental(order, group) {
   // endISO: startISO + (days - 1) — a 1-day rental ends on the same day it starts;
   //         a 3-day rental Dec 1 ends Dec 3.
   // endDate: "Apr 9" display string
+  //
+  // SEASONAL EXCEPTION: a seasonal rental has no short-term due date by
+  // design — endISO/days are deliberately left null rather than computed.
+  // frontend/trekker.js's isOperational() has a matching exception so a
+  // null endISO here means "seasonal, stays visible all season" instead
+  // of "missing data, hide from the operational view" — see that file's
+  // comment for the other half of this. Without that frontend change,
+  // a seasonal rental would sync correctly but then silently disappear
+  // from the main view, since the existing isOperational() check requires
+  // both startISO and endISO to be non-null.
   //
   // Both startISO and endISO are stored in Supabase (start_iso, end_iso columns).
   // The dashboard uses these ISO columns for all date comparisons — never the
@@ -164,26 +282,35 @@ function mapGroupToRental(order, group) {
   const startISO = toISODate(rawStart);
   const startDate = fmtDate(rawStart);
 
-  const days   = parseDaysFromVariant(primary.lineItem);
-  const endISO  = startISO ? addDays(startISO, days - 1) : null;
-  const endDate = endISO ? fmtDate(endISO) : null;
+  const days    = seasonalInfo.seasonal ? null : parseDaysFromVariant(primary.lineItem);
+  const endISO  = (!seasonalInfo.seasonal && startISO) ? addDays(startISO, days - 1) : null;
+  const endDate = seasonalInfo.seasonal ? "End of Season" : (endISO ? fmtDate(endISO) : null);
 
   return {
     id:               primary.lineItem.id,
     firstName,
     lastName,
     name,
-    package:          pkg,
+    // The 4-product catalog means title alone is already unambiguous
+    // ("Adult Seasonal Snowboard Rental") — only append a variant suffix
+    // if there's a real one, not Shopify's "Default Title" placeholder
+    // for single-variant products.
+    package: seasonalInfo.seasonal && seasonalInfo.packageType && seasonalInfo.packageType !== "Default Title"
+      ? (pkg + " — " + seasonalInfo.packageType) : pkg,
     status:           "setup",
     order:            order.name,
     isShopify:        true,
     shopifyOrderId:   String(order.id),
     shopifyLineItemId:String(primary.lineItem.id),
     startDate,   // display "Apr 7"
-    endDate,     // display "Apr 9"  ← was hardcoded null — THIS WAS THE BUG
+    endDate,     // display "Apr 9", or "End of Season" for seasonal rentals
     startISO,    // "2026-04-07" for comparisons
-    endISO,      // "2026-04-09" for comparisons
+    endISO,      // "2026-04-09" for comparisons, or null for seasonal (handled explicitly, not a missing-data case)
     days,
+    isSeasonal: seasonalInfo.seasonal,
+    ageGroup:   seasonalInfo.seasonal ? seasonalInfo.ageGroup : null,
+    shopifyProductId: seasonalInfo.shopifyProductId,
+    shopifyVariantId: seasonalInfo.shopifyVariantId,
     phone:   customer.phone || shipping.phone || billing.phone || "",
     email:   order.email    || customer.email || "",
     waiver:      waiverAgreed,
@@ -199,16 +326,27 @@ function mapGroupToRental(order, group) {
     age:      numOrNull(props["age"]),
     experience: ability || "Beginner",
     skierType:  abilityToSkierType(ability),
-    rentalType: isSnow ? "Snowboard" : "Ski",
+    // SKU-map takes priority when configured (consistent with ageGroup's
+    // own priority above); falls back to the title/variant check
+    // otherwise. Non-seasonal rentals are unaffected — isSnow alone still
+    // governs those exactly as before.
+    rentalType: seasonalInfo.seasonal ? seasonalInfo.equipmentType : (isSnow ? "Snowboard" : "Ski"),
     equipment,
     notes: noteParts.join(" · "),
   };
 }
 
-function mapOrderToRentals(order, keyword) {
+function mapOrderToRentals(order, keyword, deliveryKeyword) {
   const rentalLines = (order.line_items || []).filter((li) => isRentalLineItem(li, keyword));
   const groups = groupLineItemsByPerson(rentalLines);
-  return groups.map((g) => mapGroupToRental(order, g));
+  const delivery = isDeliveryOrder(order, deliveryKeyword || "delivery");
+  const deliveryAddress = delivery ? formatAddress(order.shipping_address) : null;
+  return groups.map((g) => {
+    const rental = mapGroupToRental(order, g);
+    rental.isDelivery = delivery;
+    rental.deliveryAddress = deliveryAddress;
+    return rental;
+  });
 }
 
-module.exports = { mapOrderToRentals };
+module.exports = { mapOrderToRentals, isSeasonalRentalItem, getSeasonalRentalType, isDeliveryOrder };

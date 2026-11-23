@@ -22,8 +22,10 @@ function toRow(r) {
     start_date:           r.startDate   || null,   // display "Apr 7"
     end_date:             r.endDate     || null,   // display "Apr 9"
     start_iso:            r.startISO    || null,   // "2026-04-07" — used for date comparisons
-    end_iso:              r.endISO      || null,   // "2026-04-09" — used for date comparisons
-    days:                 r.days        || 1,
+    end_iso:              r.endISO      || null,   // "2026-04-09" — used for date comparisons, null for seasonal rentals by design
+    // r.days || 1 would silently turn an intentional seasonal `null` back
+    // into 1 — explicit null check preserves it instead.
+    days:                 r.days === null ? null : (r.days || 1),
     phone:                r.phone       || null,
     email:                r.email       || null,
     waiver:               !!r.waiver,
@@ -42,6 +44,12 @@ function toRow(r) {
     rental_type: r.rentalType || null,
     equipment:   Array.isArray(r.equipment) ? r.equipment : [],
     notes:       r.notes || "",
+    is_seasonal: !!r.isSeasonal,
+    age_group:   r.ageGroup || null,
+    shopify_product_id: r.shopifyProductId || null,
+    shopify_variant_id: r.shopifyVariantId || null,
+    is_delivery: !!r.isDelivery,
+    delivery_address: r.deliveryAddress || null,
   };
 }
 
