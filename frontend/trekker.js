@@ -216,19 +216,45 @@ function persistRental(r){
 }
 function syncShopify(days){
   showToast(days>60?"Importing older Shopify orders…":"Syncing Shopify orders…","");
-  fetch("/api/shopify-sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(days?{days:days}:{})})
+
+  sb.auth.getSession().then(function(sessionRes){
+    var session = sessionRes.data && sessionRes.data.session;
+
+    if(!session || !session.access_token){
+      showToast("Please log in again before syncing Shopify.","error");
+      return;
+    }
+
+    return fetch("/api/shopify-sync",{
+      method:"POST",
+      headers:{
+        "Content-Type":"application/json",
+        "Authorization":"Bearer "+session.access_token
+      },
+      body:JSON.stringify(days?{days:days}:{})
+    })
     .then(function(r){return r.json();})
     .then(function(data){
       if(data.error){showToast(data.error,"error");return;}
+
       var msg="Synced "+data.synced+" rental order"+(data.synced!==1?"s":"")+(data.added?" ("+data.added+" new)":"");
       if(data.skippedCancelled)msg+=" · "+data.skippedCancelled+" cancelled/refunded skipped";
+
       var warn=false;
       if(data.truncated){msg+=" · more orders exist than one sync reads — run it again";warn=true;}
       if(data.limitedTo60Days){msg="Shopify only returned the last 60 days. Add the read_all_orders permission to the Shopify app token to import older orders.";warn=true;}
+
       showToast(msg,warn?"error":"success");
-      return loadRentals().then(function(){if(currentView==="rentals")renderRentalsView();});
+      return loadRentals().then(function(){
+        if(currentView==="rentals")renderRentalsView();
+      });
     })
-    .catch(function(){showToast("Shopify sync failed","error");});
+    .catch(function(){
+      showToast("Shopify sync failed","error");
+    });
+  }).catch(function(){
+    showToast("Couldn't verify your staff login. Please log in again.","error");
+  });
 }
 
 /* ═══════════════════════════════════════════════════

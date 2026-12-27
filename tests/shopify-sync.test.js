@@ -4,6 +4,7 @@ const { t, group, summary, loadApp, installMockSupabase, ROOT } = require("./hel
 const state = { rentals: [], intake: [], ipCount: 0 };
 installMockSupabase(state);
 const sync = require(path.join(ROOT, "netlify/functions/shopify-sync.js"));
+const syncRequest = (event = {}) => sync.handler({ ...event, headers: { ...(event.headers || {}), authorization: "Bearer test-staff-token" } });
 const webhook = require(path.join(ROOT, "netlify/functions/shopify-webhook.js"));
 const { mapOrderToRentals } = require(path.join(ROOT, "netlify/functions/_lib/shopify-mapping.js"));
 
@@ -22,7 +23,7 @@ const body = (r) => JSON.parse(r.body);
   group("1. Reads every page, not just the latest 100");
   reset(); const urls = []; const pages = [[rentalOrder(), rentalOrder(), retail()], [rentalOrder(), retail()], [rentalOrder()]];
   global.fetch = async (u) => { urls.push(u); const i = urls.length - 1; return resp(pages[i], i < 2 ? `https://d.myshopify.com/admin/api/2024-10/orders.json?page_info=P${i + 2}&limit=250` : null); };
-  let r = body(await sync.handler({ httpMethod: "POST", body: "{}" }));
+  let r = body(await syncRequest({ httpMethod: "POST", body: "{}" }));
   t("followed the Link header through all 3 pages", urls.length === 3 && r.pages === 3 && r.checked === 6);
   t("all 4 rental orders across the pages were saved (retail ignored)", state.rentals.length === 4 && r.added === 4);
   t("first request asks for 250/page within a ~60-day window", /limit=250/.test(urls[0]) && /created_at_min=/.test(urls[0]));
@@ -31,18 +32,18 @@ const body = (r) => JSON.parse(r.body);
   t("page 2/3 use the exact URL Shopify supplied", /page_info=P2/.test(urls[1]) && /page_info=P3/.test(urls[2]));
 
   group("2. Window control");
-  const askDays = async (bodyStr) => { let u; global.fetch = async (x) => { u = x; return resp([]); }; await sync.handler({ httpMethod: "POST", body: bodyStr }); return (Date.now() - Date.parse(decodeURIComponent(u.match(/created_at_min=([^&]+)/)[1]))) / DAY; };
+  const askDays = async (bodyStr) => { let u; global.fetch = async (x) => { u = x; return resp([]); }; await syncRequest({ httpMethod: "POST", body: bodyStr }); return (Date.now() - Date.parse(decodeURIComponent(u.match(/created_at_min=([^&]+)/)[1]))) / DAY; };
   t("{days:365} asks for ~365 days", Math.abs(await askDays('{"days":365}') - 365) < 0.1);
   t("{days:9999} is capped at 365", Math.abs(await askDays('{"days":9999}') - 365) < 0.1);
   t("garbage / missing body falls back to 60 days", Math.abs(await askDays("not json") - 60) < 0.1 && Math.abs(await askDays(undefined) - 60) < 0.1);
-  global.fetch = async () => resp([rentalOrder({ created_at: iso(5) })]); r = body(await sync.handler({ httpMethod: "POST", body: '{"days":365}' }));
+  global.fetch = async () => resp([rentalOrder({ created_at: iso(5) })]); r = body(await syncRequest({ httpMethod: "POST", body: '{"days":365}' }));
   t("asked for 365 days but nothing older than 60 came back → warns the token may lack read_all_orders", r.limitedTo60Days === true);
-  global.fetch = async () => resp([rentalOrder({ created_at: iso(5) }), rentalOrder({ created_at: iso(200) })]); r = body(await sync.handler({ httpMethod: "POST", body: '{"days":365}' }));
+  global.fetch = async () => resp([rentalOrder({ created_at: iso(5) }), rentalOrder({ created_at: iso(200) })]); r = body(await syncRequest({ httpMethod: "POST", body: '{"days":365}' }));
   t("older orders came back → no warning", r.limitedTo60Days === false);
-  global.fetch = async (u) => resp([], "https://d.myshopify.com/next"); r = body(await sync.handler({ httpMethod: "POST", body: "{}" }));
+  global.fetch = async (u) => resp([], "https://d.myshopify.com/next"); r = body(await syncRequest({ httpMethod: "POST", body: "{}" }));
   t("runaway paging is stopped at 12 pages and reported", r.pages === 12 && r.truncated === true);
   global.fetch = async () => ({ ok: false, status: 401, text: async () => "bad token", headers: { get: () => null } });
-  const bad = await sync.handler({ httpMethod: "POST", body: "{}" }); t("a Shopify error is reported, not swallowed", bad.statusCode === 500 && /401/.test(bad.body));
+  const bad = await syncRequest({ httpMethod: "POST", body: "{}" }); t("a Shopify error is reported, not swallowed", bad.statusCode === 500 && /401/.test(bad.body));
 
   group("3. Cancelled / refunded orders");
   t("cancelled order is mapped with a note", (() => { const x = mapOrderToRentals(rentalOrder({ cancelled_at: iso(1), cancel_reason: "customer" }), "rental")[0]; return !!x.shopifyCancelledAt && /Cancelled.*customer/.test(x.shopifyCancelNote); })());
@@ -50,14 +51,14 @@ const body = (r) => JSON.parse(r.body);
   t("voided payment counts as cancelled", /voided/i.test(mapOrderToRentals(rentalOrder({ financial_status: "voided" }), "rental")[0].shopifyCancelNote));
   t("partially refunded / paid orders are NOT cancelled", mapOrderToRentals(rentalOrder({ financial_status: "partially_refunded" }), "rental")[0].shopifyCancelledAt === null && mapOrderToRentals(rentalOrder({ financial_status: "paid" }), "rental")[0].shopifyCancelledAt === null);
   reset(); const dead = rentalOrder({ cancelled_at: iso(1) });
-  global.fetch = async () => resp([dead, rentalOrder()]); r = body(await sync.handler({ httpMethod: "POST", body: "{}" }));
+  global.fetch = async () => resp([dead, rentalOrder()]); r = body(await syncRequest({ httpMethod: "POST", body: "{}" }));
   t("a cancelled order that was never imported is skipped (not added as a live rental)", state.rentals.length === 1 && r.skippedCancelled === 1);
-  reset(); const live = rentalOrder(); global.fetch = async () => resp([live]); await sync.handler({ httpMethod: "POST", body: "{}" });
+  reset(); const live = rentalOrder(); global.fetch = async () => resp([live]); await syncRequest({ httpMethod: "POST", body: "{}" });
   state.rentals[0].status = "out"; state.rentals[0].din = 6.5;
-  global.fetch = async () => resp([{ ...live, cancelled_at: iso(0), cancel_reason: "customer" }]); await sync.handler({ httpMethod: "POST", body: "{}" });
+  global.fetch = async () => resp([{ ...live, cancelled_at: iso(0), cancel_reason: "customer" }]); await syncRequest({ httpMethod: "POST", body: "{}" });
   t("an imported rental is flagged when Shopify later cancels it", !!state.rentals[0].shopify_cancelled_at && /Cancelled/.test(state.rentals[0].shopify_cancel_note));
   t("…without touching status or DIN (staff decide what happens to gear already out)", state.rentals[0].status === "out" && state.rentals[0].din === 6.5);
-  global.fetch = async () => resp([live]); await sync.handler({ httpMethod: "POST", body: "{}" });
+  global.fetch = async () => resp([live]); await syncRequest({ httpMethod: "POST", body: "{}" });
   t("a later sync can't silently clear the cancellation", !!state.rentals[0].shopify_cancelled_at);
 
   group("4. Webhook topics (orders/create vs orders/updated vs orders/cancelled)");
@@ -77,9 +78,9 @@ const body = (r) => JSON.parse(r.body);
 
   group("5. Speed (stays inside Netlify's function time limit)");
   reset(); const big = Array.from({ length: 150 }, () => rentalOrder());
-  global.fetch = async () => resp(big); r = body(await sync.handler({ httpMethod: "POST", body: "{}" }));
+  global.fetch = async () => resp(big); r = body(await syncRequest({ httpMethod: "POST", body: "{}" }));
   t("150 new rentals → 2 existence checks + 1 bulk insert (not 150 round-trips)", state.rentals.length === 150 && state.calls.select === 2 && state.calls.upsert === 1 && state.calls.update === 0, JSON.stringify(state.calls));
-  Object.assign(state.calls, { select: 0, upsert: 0, update: 0 }); r = body(await sync.handler({ httpMethod: "POST", body: "{}" }));
+  Object.assign(state.calls, { select: 0, upsert: 0, update: 0 }); r = body(await syncRequest({ httpMethod: "POST", body: "{}" }));
   t("re-running the same 150 → no writes at all", state.calls.upsert === 0 && state.calls.update === 0 && r.updated === 0 && r.synced === 150, JSON.stringify(state.calls));
 
   group("6. Staff screens");

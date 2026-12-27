@@ -78,9 +78,48 @@ exports.handler = async (event) => {
     return { statusCode: 503, body: JSON.stringify({ error: "Shopify isn't configured yet (missing SHOPIFY_DOMAIN / SHOPIFY_ADMIN_TOKEN)." }) };
   }
 
-  const supabase = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false } });
+  // Verify the caller's staff session before allowing Shopify sync.
+  const authHeader = event.headers && (
+    event.headers.authorization || event.headers.Authorization
+  );
 
-  const { error: authError } = await supabase.auth.signInWithPassword({ email: staffEmail, password: staffPassword });
+  const tokenMatch = authHeader && authHeader.match(/^Bearer\s+(.+)$/i);
+
+  if (!tokenMatch) {
+    return {
+      statusCode: 401,
+      body: JSON.stringify({ error: "Staff login required." })
+    };
+  }
+
+  const authClient = createClient(supabaseUrl, supabaseKey, {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+
+  const { data: userData, error: userError } =
+    await authClient.auth.getUser(tokenMatch[1]);
+
+  if (
+    userError ||
+    !userData.user ||
+    !userData.user.email ||
+    userData.user.email.toLowerCase() !== staffEmail.toLowerCase()
+  ) {
+    return {
+      statusCode: 401,
+      body: JSON.stringify({ error: "Invalid or unauthorized staff session." })
+    };
+  }
+
+  // Keep the existing server-side staff login for database operations.
+  const supabase = createClient(supabaseUrl, supabaseKey, {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+
+  const { error: authError } = await supabase.auth.signInWithPassword({
+    email: staffEmail,
+    password: staffPassword
+  });
   if (authError) {
     return { statusCode: 502, body: JSON.stringify({ error: "Sync couldn't log in to Supabase: " + authError.message }) };
   }

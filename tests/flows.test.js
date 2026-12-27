@@ -4,6 +4,7 @@ const { t, group, summary, loadApp, installMockSupabase, ROOT } = require("./hel
 const state = { rentals: [], intake: [], ipCount: 0 };
 installMockSupabase(state);
 const sync = require(path.join(ROOT, "netlify/functions/shopify-sync.js"));
+const syncRequest = (event = {}) => sync.handler({ ...event, headers: { ...(event.headers || {}), authorization: "Bearer test-staff-token" } });
 const webhook = require(path.join(ROOT, "netlify/functions/shopify-webhook.js"));
 const { mapOrderToRentals } = require(path.join(ROOT, "netlify/functions/_lib/shopify-mapping.js"));
 
@@ -18,7 +19,7 @@ function order(lines, o = {}) {
 }
 const retailLine = () => ({ id: nextId++, title: "Wax", sku: "w", variant_title: "x", properties: [] });
 const reset = () => { state.rentals.length = 0; };
-const runSync = async (orders) => { global.fetch = async () => ({ ok: true, json: async () => ({ orders }) }); return sync.handler({ httpMethod: "POST" }); };
+const runSync = async (orders) => { global.fetch = async () => ({ ok: true, json: async () => ({ orders }) }); return syncRequest({ httpMethod: "POST" }); };
 const sign = (body) => crypto.createHmac("sha256", "whsec_test").update(body, "utf8").digest("base64");
 const hook = (o) => { const b = JSON.stringify(o); return webhook.handler({ httpMethod: "POST", body: b, headers: { "x-shopify-hmac-sha256": sign(b) } }); };
 

@@ -32,7 +32,7 @@ function loadApp() {
 function installMockSupabase(state) {
   state.calls = state.calls || { select: 0, upsert: 0, update: 0 };
   const mock = {
-    auth: { signInWithPassword: async () => ({ data: { session: { expires_at: Math.floor(Date.now() / 1000) + 3600 } }, error: null }) },
+    auth: { signInWithPassword: async () => ({ data: { session: { expires_at: Math.floor(Date.now() / 1000) + 3600 } }, error: null }), getUser: async (token) => token === "test-staff-token" ? ({ data: { user: { email: "s@x" } }, error: null }) : ({ data: { user: null }, error: { message: "Invalid test token" } }) },
     from(tbl) {
       if (tbl === "customer_intake") return {
         select: () => ({ eq: () => ({ gte: async () => ({ count: state.ipCount || 0 }) }) }),
