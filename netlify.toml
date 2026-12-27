@@ -15,6 +15,23 @@
   to = "/.netlify/functions/:splat"
   status = 200
 
+# Public customer intake page (QR code target). Must come before the SPA
+# catch-all. Locked down: no framing, no referrer leakage, no indexing, no
+# caching, and a CSP that only allows this page to talk to its own origin.
+[[redirects]]
+  from = "/intake"
+  to = "/intake.html"
+  status = 200
+
+[[headers]]
+  for = "/intake*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "no-referrer"
+    X-Robots-Tag = "noindex, nofollow"
+    Cache-Control = "no-store"
+    Content-Security-Policy = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

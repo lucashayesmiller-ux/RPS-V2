@@ -1,6 +1,7 @@
 const { createClient } = require("@supabase/supabase-js");
 const { toRow } = require("./_lib/mapping");
 const { mapOrderToRentals } = require("./_lib/shopify-mapping");
+const { saveRentals } = require("./_lib/persist");
 
 const SHOPIFY_API_VERSION = "2024-10";
 
@@ -22,17 +23,35 @@ const SHOPIFY_API_VERSION = "2024-10";
    anything in Shopify.
 ═══════════════════════════════════════════════════════════════════════ */
 
-async function fetchShopifyOrders(domain, token) {
-  const url = `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/orders.json?status=any&limit=100`;
-  const resp = await fetch(url, {
-    headers: { "X-Shopify-Access-Token": token, "Content-Type": "application/json" }
-  });
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => "");
-    throw new Error(`Shopify API error ${resp.status}: ${text.slice(0, 300)}`);
+// Shopify returns at most 250 orders per page and links to the next page in a Link header.
+// Shopify only serves the last 60 days of orders unless the app token has the read_all_orders
+// permission, so 60 days is the default window; the "import older orders" action asks for more.
+const DEFAULT_DAYS = 60, MAX_DAYS = 365, MAX_PAGES = 12; // 12 × 250 = 3,000 orders — bounded so the function can't outlive Netlify's time limit
+
+function nextPageUrl(resp) {
+  const h = resp.headers && typeof resp.headers.get === "function" ? resp.headers.get("link") : null;
+  if (!h) return null;
+  const part = h.split(",").map((s) => s.trim()).find((s) => /rel="?next"?/.test(s));
+  const m = part && part.match(/<([^>]+)>/);
+  return m ? m[1] : null;
+}
+
+async function fetchShopifyOrders(domain, token, days) {
+  const since = new Date(Date.now() - days * 86400000).toISOString();
+  let url = `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/orders.json?status=any&limit=250&created_at_min=${encodeURIComponent(since)}`;
+  const orders = []; let pages = 0, truncated = false;
+  while (url) {
+    if (pages >= MAX_PAGES) { truncated = true; break; }
+    const resp = await fetch(url, { headers: { "X-Shopify-Access-Token": token, "Content-Type": "application/json" } });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      throw new Error(`Shopify API error ${resp.status}: ${text.slice(0, 300)}`);
+    }
+    const data = await resp.json();
+    (data.orders || []).forEach((o) => orders.push(o));
+    pages++; url = nextPageUrl(resp);
   }
-  const data = await resp.json();
-  return data.orders || [];
+  return { orders, pages, truncated };
 }
 
 exports.handler = async (event) => {
@@ -67,18 +86,17 @@ exports.handler = async (event) => {
   }
 
   try {
-    const orders = await fetchShopifyOrders(domain, token);
+    let days = DEFAULT_DAYS;
+    try { const req = JSON.parse(event.body || "{}"); if (Number(req.days) > 0) days = Math.min(MAX_DAYS, Math.floor(Number(req.days))); } catch (e) { /* no body = default window */ }
+    const { orders, pages, truncated } = await fetchShopifyOrders(domain, token, days);
     const mapped = orders.flatMap((o) => mapOrderToRentals(o, keyword, deliveryKeyword));
-
-    let synced = 0;
-    const errors = [];
-    for (const r of mapped) {
-      const row = toRow(r);
-      const { error } = await supabase.from("rentals").upsert(row, { onConflict: "shopify_line_item_id" });
-      if (error) errors.push(error.message); else synced++;
-    }
-
-    return { statusCode: 200, body: JSON.stringify({ synced, checked: orders.length, matchedKeyword: keyword, errors }) };
+    const res = await saveRentals(supabase, mapped.map(toRow));
+    const oldest = orders.reduce((m, o) => (o.created_at && (!m || o.created_at < m) ? o.created_at : m), null);
+    // If more than 60 days was requested but nothing older than ~60 days came back, Shopify is almost
+    // certainly withholding it (token lacks read_all_orders) — say so instead of looking like "no orders".
+    const limitedTo60Days = days > 60 && !!oldest && (Date.now() - Date.parse(oldest)) < 62 * 86400000;
+    return { statusCode: 200, body: JSON.stringify({ synced: res.added + res.updated + res.unchanged, added: res.added, updated: res.updated, skippedCancelled: res.skipped,
+      checked: orders.length, pages, truncated, days, oldestOrderAt: oldest, limitedTo60Days, matchedKeyword: keyword, errors: res.errors }) };
   } catch (err) {
     return { statusCode: 500, body: JSON.stringify({ error: err.message }) };
   }

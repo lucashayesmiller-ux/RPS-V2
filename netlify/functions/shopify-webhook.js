@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const { createClient } = require("@supabase/supabase-js");
 const { toRow } = require("./_lib/mapping");
 const { mapOrderToRentals } = require("./_lib/shopify-mapping");
+const { saveRentals } = require("./_lib/persist");
 
 /* ═══════════════════════════════════════════════════════════════════════
    Netlify Function — real-time push counterpart to shopify-sync.js.
@@ -103,13 +104,11 @@ exports.handler = async (event) => {
     return { statusCode: 200, body: JSON.stringify({ ok: true, warning: "Supabase login failed — manual sync will catch it later" }) };
   }
 
-  let synced = 0;
-  const errors = [];
-  for (const r of mapped) {
-    const row = toRow(r);
-    const { error } = await supabase.from("rentals").upsert(row, { onConflict: "shopify_line_item_id" });
-    if (error) { console.error("Upsert error:", error.message); errors.push(error.message); } else synced++;
-  }
-
-  return { statusCode: 200, body: JSON.stringify({ ok: errors.length === 0, synced, errors: errors.length ? errors : undefined }) };
+  // orders/create may add rentals. orders/updated and orders/cancelled (edits, refunds, cancellations)
+  // only ever update rentals we already have — they must never re-import an old order.
+  const topic = String((event.headers && (event.headers["x-shopify-topic"] || event.headers["X-Shopify-Topic"])) || "").toLowerCase();
+  const insertNew = !topic || topic === "orders/create";
+  const res = await saveRentals(supabase, mapped.map(toRow), { insertNew });
+  res.errors.forEach((m) => console.error("Save error:", m));
+  return { statusCode: 200, body: JSON.stringify({ ok: res.errors.length === 0, topic: topic || "orders/create", added: res.added, updated: res.updated, synced: res.added + res.updated + res.unchanged, errors: res.errors.length ? res.errors : undefined }) };
 };

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex,nofollow"/>
+<title>Rental Setup · Rick's Pro Shop</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f3f4f6;color:#111827;line-height:1.45}
+.wrap{max-width:560px;margin:0 auto;padding:16px 16px 40px}
+header{background:#0d1117;color:#fff;padding:18px 16px;text-align:center}
+header h1{margin:0;font-size:1.15rem}header p{margin:4px 0 0;font-size:.85rem;color:#9ca3af}
+.card{background:#fff;border-radius:12px;padding:16px;margin-top:14px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+h2{margin:0 0 10px;font-size:1rem}
+label{display:block;font-size:.82rem;font-weight:600;margin:12px 0 4px}
+input[type=text],input[type=tel],input[type=email],input[type=number],select,textarea{width:100%;font-size:16px;padding:11px;border:1px solid #d1d5db;border-radius:8px;background:#fff}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.opts{display:flex;gap:8px;flex-wrap:wrap}.opts label{margin:0;font-weight:500;border:1px solid #d1d5db;border-radius:8px;padding:10px 14px;display:flex;align-items:center;gap:8px}
+.hint{font-size:.76rem;color:#6b7280;margin-top:3px}
+.waiver{background:#f8f9fa;border-radius:8px;padding:12px;font-size:.8rem;line-height:1.6;max-height:200px;overflow-y:auto}
+.chk{display:flex;gap:10px;align-items:flex-start;font-weight:500;font-size:.85rem;margin-top:12px}.chk input{margin-top:3px;width:18px;height:18px;flex-shrink:0}
+canvas{width:100%;height:130px;border:1px dashed #9ca3af;border-radius:8px;background:#fff;touch-action:none;display:block}
+button{font-size:1rem;font-weight:700;border:0;border-radius:10px;padding:14px;cursor:pointer;width:100%}
+.primary{background:#e03131;color:#fff;margin-top:16px}.primary[disabled]{opacity:.6}
+.ghost{background:#e5e7eb;color:#111827;margin-top:10px}.small{width:auto;padding:6px 12px;font-size:.8rem;margin-top:6px}
+.err{background:#ffe3e3;color:#c92a2a;border-radius:8px;padding:10px;font-size:.85rem;margin-top:12px;display:none}
+.bad{border-color:#e03131!important}
+.hp{position:absolute;left:-9999px;height:0;overflow:hidden}
+.done{text-align:center;padding:30px 10px}.done h2{font-size:1.3rem}
+.fine{font-size:.74rem;color:#6b7280;margin-top:14px}
+</style>
+</head>
+<body>
+<header><h1>Rick's Pro Shop · Rental Setup</h1><p>Tell us about the renter so we can fit the right gear.</p></header>
+<div class="wrap">
+<form id="form" novalidate autocomplete="on">
+ <div class="hp" aria-hidden="true"><label>Website<input type="text" id="website" tabindex="-1" autocomplete="off"/></label></div>
+
+ <div class="card"><h2>Who is renting?</h2>
+  <div class="row"><div><label for="first_name">First name</label><input type="text" id="first_name" autocomplete="given-name" maxlength="40"/></div>
+  <div><label for="last_name">Last name</label><input type="text" id="last_name" autocomplete="family-name" maxlength="40"/></div></div>
+  <label for="phone">Phone</label><input type="tel" id="phone" autocomplete="tel" maxlength="25"/>
+  <label for="email">Email <span style="font-weight:400">(phone or email is fine)</span></label><input type="email" id="email" autocomplete="email" maxlength="100"/>
+  <label for="order_number">Online order number <span style="font-weight:400">(optional)</span></label><input type="text" id="order_number" placeholder="#12345" maxlength="12" inputmode="numeric"/>
+  <div class="hint">If you bought a seasonal rental on our website, enter your order number so we can match it.</div>
+ </div>
+
+ <div class="card"><h2>The rental</h2>
+  <label>Equipment</label><div class="opts"><label><input type="radio" name="rental_kind" value="ski"/> Ski</label><label><input type="radio" name="rental_kind" value="snowboard"/> Snowboard</label></div>
+  <label>Renter</label><div class="opts"><label><input type="radio" name="age_group" value="adult"/> Adult</label><label><input type="radio" name="age_group" value="kids"/> Kid (under 16)</label></div>
+  <label>Length</label><div class="opts"><label><input type="radio" name="is_seasonal" value="yes"/> Seasonal</label><label><input type="radio" name="is_seasonal" value="no"/> Short-term / day rental</label></div>
+ </div>
+
+ <div class="card"><h2>Sizing</h2>
+  <div class="hint" style="margin:-4px 0 4px">These help us pick your gear. Our staff confirm everything in person.</div>
+  <div class="row"><div><label for="age">Age</label><input type="number" id="age" inputmode="numeric" min="1" max="99"/></div>
+  <div><label for="weight">Weight (lb)</label><input type="number" id="weight" inputmode="decimal" min="20" max="500"/></div></div>
+  <div class="row"><div><label for="height_ft">Height (ft)</label><input type="number" id="height_ft" inputmode="numeric" min="2" max="7"/></div>
+  <div><label for="height_in">Height (in)</label><input type="number" id="height_in" inputmode="numeric" min="0" max="11"/></div></div>
+  <div class="row"><div><label for="shoe_size">Shoe size (US)</label><input type="number" id="shoe_size" inputmode="decimal" step="0.5" min="1" max="20"/></div>
+  <div><label for="ability">Ability</label><select id="ability"><option value="">Choose…</option><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></div></div>
+  <div id="stance-wrap" style="display:none"><label for="stance">Snowboard stance</label><select id="stance"><option value="">Not sure</option><option value="regular">Regular (left foot forward)</option><option value="goofy">Goofy (right foot forward)</option></select></div>
+  <label for="notes">Anything else we should know? <span style="font-weight:400">(optional)</span></label><textarea id="notes" rows="2" maxlength="300"></textarea>
+ </div>
+
+ <div class="card"><h2>Waiver</h2>
+  <div class="waiver"><strong>RENTAL AGREEMENT AND RELEASE OF LIABILITY</strong><br>Rick's Pro Shop — Blue Mountain, Ontario<br><br>I acknowledge that skiing and snowboarding involve inherent risks including falls, collisions, and equipment failure.<br><br>I confirm equipment has been fitted to my satisfaction and I have been informed of my DIN binding release setting.<br><br>I release Rick's Pro Shop from all claims arising from use of rental equipment.</div>
+  <label>I am signing as</label>
+  <div class="opts"><label><input type="radio" name="signer_role" value="renter"/> The renter</label><label><input type="radio" name="signer_role" value="guardian"/> Parent / guardian</label></div>
+  <div class="hint" id="role-hint">Renters under 18 must be signed for by a parent or guardian.</div>
+  <label for="signer_name">Type your full name</label><input type="text" id="signer_name" autocomplete="name" maxlength="40"/>
+  <label>Sign with your finger</label><canvas id="sig" width="600" height="260"></canvas>
+  <button type="button" class="ghost small" id="sig-clear">Clear signature</button>
+  <label class="chk"><input type="checkbox" id="waiver_agree"/> <span>I have read and agree to the waiver above.</span></label>
+  <label class="chk"><input type="checkbox" id="consent"/> <span>Rick's Pro Shop may store this information to prepare and manage this rental. It is not shared or sold.</span></label>
+ </div>
+
+ <div class="err" id="err" role="alert"></div>
+ <button type="submit" class="primary" id="submit">Submit</button>
+ <p class="fine">Only Rick's Pro Shop staff can see what you submit here. You won't be able to view anyone's information on this page.</p>
+</form>
+
+<div id="done" class="card done" style="display:none">
+ <h2 id="done-title">Thanks!</h2>
+ <p>You're all set. Please let our staff know at the counter that you've finished — they'll fit your gear. There's nothing else to do on this page.</p>
+ <button type="button" class="ghost" id="another">Add another family member</button>
+</div>
+</div>
+<script>
+(function(){
+"use strict";
+var WAIVER_VERSION="RPS-2026-1"; // must match netlify/functions/intake.js
+var $=function(id){return document.getElementById(id);};
+var form=$("form"),errBox=$("err"),submitBtn=$("submit");
+function radio(n){var r=form.querySelector('input[name="'+n+'"]:checked');return r?r.value:"";}
+
+// ── signature pad ──
+var cv=$("sig"),ctx=cv.getContext("2d"),drawing=false,points=0;
+ctx.lineWidth=4;ctx.lineCap="round";ctx.lineJoin="round";ctx.strokeStyle="#111827";
+function pos(e){var r=cv.getBoundingClientRect();return {x:(e.clientX-r.left)*cv.width/r.width,y:(e.clientY-r.top)*cv.height/r.height};}
+cv.addEventListener("pointerdown",function(e){drawing=true;cv.setPointerCapture(e.pointerId);var p=pos(e);ctx.beginPath();ctx.moveTo(p.x,p.y);e.preventDefault();});
+cv.addEventListener("pointermove",function(e){if(!drawing)return;var p=pos(e);ctx.lineTo(p.x,p.y);ctx.stroke();points++;e.preventDefault();});
+["pointerup","pointercancel","pointerleave"].forEach(function(t){cv.addEventListener(t,function(){drawing=false;});});
+function clearSig(){ctx.clearRect(0,0,cv.width,cv.height);points=0;}
+$("sig-clear").addEventListener("click",clearSig);
+
+// ── dynamic bits ──
+function isMinor(){var a=parseInt($("age").value,10);return radio("age_group")==="kids"||(a>0&&a<18);}
+function syncSigner(){
+  var minor=isMinor(),g=form.querySelector('input[name="signer_role"][value="guardian"]'),r=form.querySelector('input[name="signer_role"][value="renter"]');
+  r.disabled=minor;
+  if(minor){g.checked=true;$("role-hint").textContent="This renter is under 18, so a parent or guardian signs.";}
+  else{$("role-hint").textContent="Renters under 18 must be signed for by a parent or guardian.";}
+}
+function syncStance(){$("stance-wrap").style.display=radio("rental_kind")==="snowboard"?"block":"none";}
+form.addEventListener("change",function(){syncSigner();syncStance();});
+$("age").addEventListener("input",syncSigner);
+
+function showErr(msg,field){
+  errBox.textContent=msg;errBox.style.display="block";
+  var el=field&&$(field);document.querySelectorAll(".bad").forEach(function(x){x.classList.remove("bad");});
+  if(el){el.classList.add("bad");el.scrollIntoView({block:"center",behavior:"smooth"});}else errBox.scrollIntoView({block:"center"});
+}
+function val(id){return $(id).value.trim();}
+
+form.addEventListener("submit",function(ev){
+  ev.preventDefault();errBox.style.display="none";
+  var kind=radio("rental_kind"),grp=radio("age_group"),len=radio("is_seasonal");
+  if(!kind)return showErr("Please choose ski or snowboard.");
+  if(!grp)return showErr("Please choose adult or kid.");
+  if(!len)return showErr("Please choose seasonal or short-term.");
+  if(!radio("signer_role"))return showErr("Please choose who is signing.");
+  if(points<5)return showErr("Please sign in the box with your finger.");
+  var body={
+    website:$("website").value,
+    first_name:val("first_name"),last_name:val("last_name"),phone:val("phone"),email:val("email"),order_number:val("order_number"),
+    rental_kind:kind,age_group:grp,is_seasonal:len==="yes",
+    age:val("age"),height_ft:val("height_ft"),height_in:val("height_in"),weight:val("weight"),shoe_size:val("shoe_size"),
+    ability:$("ability").value,stance:kind==="snowboard"?$("stance").value:"",notes:val("notes"),
+    waiver_version:WAIVER_VERSION,waiver_agree:$("waiver_agree").checked,consent:$("consent").checked,
+    signer_role:radio("signer_role"),signer_name:val("signer_name"),signature:cv.toDataURL("image/png")
+  };
+  submitBtn.disabled=true;submitBtn.textContent="Sending…";
+  fetch("/api/intake",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+   .then(function(r){return r.json().catch(function(){return {};}).then(function(j){return {ok:r.ok,j:j};});})
+   .then(function(res){
+     submitBtn.disabled=false;submitBtn.textContent="Submit";
+     if(!res.ok||!res.j.ok)return showErr(res.j.error||"Something went wrong — please see staff at the counter.",res.j.field);
+     $("done-title").textContent="Thanks, "+body.first_name+"!";
+     form.style.display="none";$("done").style.display="block";window.scrollTo(0,0);
+   })
+   .catch(function(){submitBtn.disabled=false;submitBtn.textContent="Submit";showErr("No connection — please try again or see staff at the counter.");});
+});
+
+// Family flow: keep contact details, clear the renter-specific bits (each renter signs their own waiver).
+$("another").addEventListener("click",function(){
+  ["age","weight","height_ft","height_in","shoe_size","notes"].forEach(function(id){$(id).value="";});
+  $("ability").value="";$("stance").value="";$("waiver_agree").checked=false;
+  ["rental_kind","age_group"].forEach(function(n){var r=form.querySelector('input[name="'+n+'"]:checked');if(r)r.checked=false;});
+  clearSig();syncSigner();syncStance();
+  $("done").style.display="none";form.style.display="block";window.scrollTo(0,0);
+});
+})();
+</script>
+</body>
+</html>

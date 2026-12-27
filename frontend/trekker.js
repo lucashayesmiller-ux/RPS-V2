@@ -3,38 +3,107 @@
 "use strict";
 
 /* ═══════════════════════════════════════════════════
-   ISO 11088 DIN CALCULATOR — verified against RentMaxZ
-   All values confirmed correct: Maksim=3.75, senior adj, junior adj, Type I/II/III
-═══════════════════════════════════════════════════ */
-const DIN_TABLE = [
-  [.75,.75,.75,.75,.75,.75],[.75,.75,.75,.75,.75,.75],[.75,.75,.75,.75,.75,.75],
-  [.75,.75,.75,.75,.75,.75],[.75,.75,.75,.75,.75,.75],[1,1,1,.75,.75,.75],
-  [1.25,1.25,1,1,1,.75],[1.5,1.5,1.25,1.25,1,1],[2,1.75,1.75,1.5,1.25,1.25],
-  [2.75,2.5,2.25,2,1.75,1.5],[3.5,3,2.75,2.5,2.25,2],[4.5,4,3.5,3.25,3,2.75],
-  [5.5,5,4.5,4,3.5,3.25],[7,6.5,6,5.5,5,4.5],[8,7.5,7,6.5,6,5.5]
-];
-const WEIGHT_BRACKETS = [10,13,17,21,25,30,35,41,48,57,66,78,91,104];
-const BSL_BRACKETS    = [230,250,270,290,310,330];
+   DIN CALCULATOR — transcribed cell-for-cell from Rick's own LOOK
+   "2024/25 Binding Adjustment Chart" (photo supplied by the shop).
+   Replaces the original demo table, which was not the vendor chart:
+   it ignored height, used 6 boot-length columns instead of LOOK's 8,
+   and converted lb→kg so people at the top of each weight band were
+   bumped up a row.
 
-function calcDIN(weightLbs, heightFt, heightIn, bslMm, age, experience, skierType) {
-  if (!weightLbs || !bslMm || !age) return null;
-  var kg = weightLbs * 0.453592;
-  var wc = WEIGHT_BRACKETS.length;
-  for (var i=0;i<WEIGHT_BRACKETS.length;i++){if(kg<=WEIGHT_BRACKETS[i]){wc=i;break;}}
-  var bc = BSL_BRACKETS.length-1;
-  for (var j=0;j<BSL_BRACKETS.length;j++){if(bslMm<=BSL_BRACKETS[j]){bc=j;break;}}
-  bc = Math.min(bc,5);
-  if (age<=9||age>=50) wc=Math.max(0,wc-1);
-  var din = DIN_TABLE[Math.min(wc,DIN_TABLE.length-1)][bc];
-  var t=(skierType||"").toLowerCase(), e=(experience||"").toLowerCase();
-  var isTypeI  = t.includes("type i") && !t.includes("ii") && !t.includes("iii");
-  var isTypeIII= t.includes("iii") || e.includes("advanc") || e.includes("expert");
-  if (!t && (e.includes("begin")||e.includes("novice"))) isTypeI=true;
-  if (isTypeI)        din=Math.round(din*0.85*4)/4;
-  else if (isTypeIII) din=Math.round(din*1.15*4)/4;
-  else                din=Math.round(din*4)/4;
-  return Math.max(0.75,Math.min(14,din));
+   Rows A–P are skier codes. A–M come from weight (lb) and, from H up,
+   height. N, O, P are only reachable through the skier-type shift.
+   Columns: boot sole length ≤230 | 231-250 | 251-270 | 271-290 |
+            291-310 | 311-330 | 331-350 | ≥351 mm.
+   null = a blank cell on the printed chart (no recommended value).
+═══════════════════════════════════════════════════ */
+const DIN_CODES = "ABCDEFGHIJKLMNOP";
+const DIN_TABLE = [
+  /* A */ [0.75, 0.75, 0.75, null, null, null, null, null],
+  /* B */ [1,    0.75, 0.75, 0.75, null, null, null, null],
+  /* C */ [1.5,  1.25, 1.25, 1,    null, null, null, null],
+  /* D */ [2,    1.75, 1.5,  1.5,  1.25, null, null, null],
+  /* E */ [2.5,  2.25, 2,    1.75, 1.5,  1.5,  null, null],
+  /* F */ [3,    2.75, 2.5,  2.25, 2,    1.75, 1.75, null],
+  /* G */ [null, 3.5,  3,    2.75, 2.5,  2.25, 2,    null],
+  /* H */ [null, null, 3.5,  3,    3,    2.75, 2.5,  null],
+  /* I */ [null, null, 4.5,  4,    3.5,  3.5,  3,    null],
+  /* J */ [null, null, 5.5,  5,    4.5,  4,    3.5,  3],
+  /* K */ [null, null, 6.5,  6,    5.5,  5,    4.5,  4],
+  /* L */ [null, null, 7.5,  7,    6.5,  6,    5.5,  5],
+  /* M */ [null, null, null, 8.5,  8,    7,    6.5,  6],
+  /* N */ [null, null, null, 10,   9.5,  8.5,  8,    7.5],
+  /* O */ [null, null, null, 11.5, 11,   10,   9.5,  9],
+  /* P */ [null, null, null, null, null, 12,   11,   10.5]
+];
+// Upper bound (lb) of weight codes A–L as printed on the chart; 210+ lb = M.
+const DIN_WEIGHT_MAX_LB = [29, 38, 47, 56, 66, 78, 91, 107, 125, 147, 174, 209];
+// Height only counts from code H up (the chart has no height column for A–G).
+// Upper bound (total inches) of codes H–L: 4'10", 5'1", 5'5", 5'10", 6'4"; taller = M.
+const DIN_HEIGHT_MAX_IN = [58, 61, 65, 70, 76];
+const DIN_HEIGHT_FIRST_ROW = 7; // H
+const DIN_BSL_MAX_MM = [230, 250, 270, 290, 310, 330, 350]; // ≥351 = last column
+
+// Skier type: the explicit Type chosen in setup wins; ability is only a fallback.
+function dinTypeNumber(skierType, experience) {
+  var t = String(skierType || "").toLowerCase().trim(), e = String(experience || "").toLowerCase();
+  if (t) {
+    if (/\biii\b/.test(t)) return 3;
+    if (/\bii\b/.test(t)) return 2;
+    if (/\bi\b/.test(t)) return 1;
+  }
+  if (/advanc|expert/.test(e)) return 3;
+  if (/interm/.test(e)) return 2;
+  return 1;
 }
+
+// Full result: { din, code, reason } — reason is "missing" (inputs incomplete), "height" (heavy enough that the chart needs it) or
+// "blank" (the printed chart has no value for that code / boot length).
+function dinLookup(weightLb, heightFt, heightIn, bslMm, age, experience, skierType) {
+  var w = Math.round(Number(weightLb)), bsl = Math.round(Number(bslMm)), a = Number(age);
+  if (!(w > 0) || !(bsl > 0) || !(a > 0)) return { din: null, code: null, reason: "missing" };
+
+  var row = DIN_WEIGHT_MAX_LB.length; // 210+ lb → M
+  for (var i = 0; i < DIN_WEIGHT_MAX_LB.length; i++) { if (w <= DIN_WEIGHT_MAX_LB[i]) { row = i; break; } }
+
+  // Weight AND height each give a code; the chart says use the lower (more conservative) one.
+  var ft = parseInt(heightFt, 10) || 0, inch = parseInt(heightIn, 10) || 0;
+  // From code H up (92 lb and over) the chart needs height too. Without it we'd be guessing from weight alone,
+  // which can land a short, heavy skier several rows too high — so ask instead of showing a number.
+  if (row >= DIN_HEIGHT_FIRST_ROW) {
+    if (!(ft > 0)) return { din: null, code: null, reason: "height" };
+    var totalIn = ft * 12 + inch, hRow = DIN_HEIGHT_FIRST_ROW + DIN_HEIGHT_MAX_IN.length; // taller than 6'4" → M
+    for (var j = 0; j < DIN_HEIGHT_MAX_IN.length; j++) { if (totalIn <= DIN_HEIGHT_MAX_IN[j]) { hRow = DIN_HEIGHT_FIRST_ROW + j; break; } }
+    row = Math.min(row, hRow);
+  }
+
+  // Skier type shifts DOWN the chart (higher release value): Type I stays, II +1 row, III +2.
+  // Chart footnote: skiers under 48 lb — maximum increase is one row.
+  var shift = dinTypeNumber(skierType, experience) - 1;
+  if (w < 48) shift = Math.min(shift, 1);
+  // Age 9 or under, or 50 and over: one row UP the chart (lower release value).
+  if (a <= 9 || a >= 50) shift -= 1;
+  row = Math.max(0, Math.min(DIN_TABLE.length - 1, row + shift));
+
+  var col = DIN_BSL_MAX_MM.length; // ≥351
+  for (var k = 0; k < DIN_BSL_MAX_MM.length; k++) { if (bsl <= DIN_BSL_MAX_MM[k]) { col = k; break; } }
+
+  var val = DIN_TABLE[row][col];
+  var code = DIN_CODES.charAt(row);
+  return val === null ? { din: null, code: code, reason: "blank" } : { din: val, code: code, reason: null };
+}
+function calcDIN(weightLbs, heightFt, heightIn, bslMm, age, experience, skierType) {
+  return dinLookup(weightLbs, heightFt, heightIn, bslMm, age, experience, skierType).din;
+}
+// Badge HTML for the setup screens — shows the skier code so staff can eyeball it against the card,
+// and says so plainly when the chart has no value instead of pretending measurements are missing.
+function dinBadgeHTML(w, hft, hin, bsl, age, exp, skt) {
+  var r = dinLookup(w, hft, hin, bsl, age, exp, skt);
+  if (r.din !== null) return '<span class="din-badge' + (r.din >= 5 ? " warn" : "") + '">' + r.din + '</span> <span style="font-size:.72rem;color:#6b7280;">code ' + r.code + '</span>';
+  if (r.reason === "height") return '<span style="color:#9ca3af">Enter height (the chart needs it from 92 lb up)</span>';
+  if (r.reason === "blank") return '<span style="color:#c92a2a;font-size:.85rem;">No chart value (code ' + r.code + ' at this boot length) — set manually</span>';
+  return '<span style="color:#9ca3af">Enter measurements</span>';
+}
+
 
 function recommendedLength(weightLbs, heightFt, heightIn, experience, rentalType) {
   if (!heightFt) return null;
@@ -69,6 +138,7 @@ var RENTALS=[
 ═══════════════════════════════════════════════════ */
 var rentals=[];
 var selectedId=null,currentView="rentals",searchQuery="",filterStatus="all",filterSeasonal="all",pin="";
+var intakeItems=[],pendingIntakeId=null,intakeTimer=null;
 
 /* ═══════════════════════════════════════════════════
    DATA LAYER — talks to Supabase directly (publishable
@@ -86,6 +156,8 @@ function rowToClient(row){
     isSeasonal: !!row.is_seasonal, ageGroup: row.age_group||null,
     shopifyProductId: row.shopify_product_id||null, shopifyVariantId: row.shopify_variant_id||null,
     isDelivery: !!row.is_delivery, deliveryAddress: row.delivery_address||null,
+    shopifyCancelledAt: row.shopify_cancelled_at||null, shopifyCancelNote: row.shopify_cancel_note||null,
+    waiverIntakeId: row.waiver_intake_id||null, waiverSignedAt: row.waiver_signed_at||null, waiverSignedName: row.waiver_signed_name||null,
     phone: row.phone, email: row.email, waiver: row.waiver, isMinor: row.is_minor,
     isReturning: row.is_returning, isOverdue: row.is_overdue, din: row.din, weight: row.weight,
     heightFt: row.height_ft, heightIn: row.height_in, shoe: row.shoe, bsl: row.bsl, age: row.age,
@@ -109,6 +181,8 @@ function clientToRow(r){
     is_seasonal: !!r.isSeasonal, age_group: r.ageGroup||null,
     shopify_product_id: r.shopifyProductId||null, shopify_variant_id: r.shopifyVariantId||null,
     is_delivery: !!r.isDelivery, delivery_address: r.deliveryAddress||null,
+    shopify_cancelled_at: r.shopifyCancelledAt||null, shopify_cancel_note: r.shopifyCancelNote||null,
+    waiver_intake_id: r.waiverIntakeId||null, waiver_signed_at: r.waiverSignedAt||null, waiver_signed_name: r.waiverSignedName||null,
     phone: r.phone||null, email: r.email||null, waiver: !!r.waiver, is_minor: !!r.isMinor,
     is_returning: !!r.isReturning, is_overdue: !!r.isOverdue,
     din: (r.din===undefined||r.din==="")?null:r.din,
@@ -127,6 +201,7 @@ async function loadRentals(){
     var res=await sb.from("rentals").select("*").order("id",{ascending:false});
     if(res.error)throw res.error;
     rentals=(res.data||[]).map(rowToClient);
+    loadIntake();if(!intakeTimer)intakeTimer=setInterval(loadIntake,45000);
   }catch(err){
     rentals=JSON.parse(JSON.stringify(RENTALS));
     showToast("Using demo data — check Supabase config","");
@@ -139,13 +214,18 @@ function persistRental(r){
     .then(function(res){if(res.error)console.error("persistRental failed:",res.error.message);})
     .catch(function(){/* optimistic UI already updated; retry not critical for a shop-floor tool */});
 }
-function syncShopify(){
-  showToast("Syncing Shopify orders…","");
-  fetch("/api/shopify-sync",{method:"POST"})
+function syncShopify(days){
+  showToast(days>60?"Importing older Shopify orders…":"Syncing Shopify orders…","");
+  fetch("/api/shopify-sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(days?{days:days}:{})})
     .then(function(r){return r.json();})
     .then(function(data){
       if(data.error){showToast(data.error,"error");return;}
-      showToast("Synced "+data.synced+" rental order"+(data.synced!==1?"s":""),"success");
+      var msg="Synced "+data.synced+" rental order"+(data.synced!==1?"s":"")+(data.added?" ("+data.added+" new)":"");
+      if(data.skippedCancelled)msg+=" · "+data.skippedCancelled+" cancelled/refunded skipped";
+      var warn=false;
+      if(data.truncated){msg+=" · more orders exist than one sync reads — run it again";warn=true;}
+      if(data.limitedTo60Days){msg="Shopify only returned the last 60 days. Add the read_all_orders permission to the Shopify app token to import older orders.";warn=true;}
+      showToast(msg,warn?"error":"success");
       return loadRentals().then(function(){if(currentView==="rentals")renderRentalsView();});
     })
     .catch(function(){showToast("Shopify sync failed","error");});
@@ -216,6 +296,7 @@ function renderApp(){
   '<div class="topbar">'+
     '<div class="topbar-logo">RPS</div>'+
     '<div style="flex:1"><span class="topbar-name">RPS Rentals</span><span class="topbar-sub">Rick\'s Pro Shop · Blue Mountain</span></div>'+
+    '<button class="intake-badge" id="intake-badge" onclick="openIntakeInbox()">📥 <span id="intake-count">0</span></button>'+
     '<button class="topbar-btn" onclick="syncShopify()"><svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>'+
     '<button class="topbar-btn" onclick="lockApp()"><svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></button>'+
   '</div>'+
@@ -229,6 +310,9 @@ function renderApp(){
     '<button class="nav-btn" id="nav-new" onclick="openNewRentalModal()"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>New</button>'+
     '<button class="nav-btn" id="nav-settings" onclick="showView(\'settings\')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</button>'+
   '</nav>'+
+  '<div class="modal-overlay" id="modal-intake"><div class="modal-sheet"><div class="modal-handle"></div><div class="modal-title">Customer Intake</div><div class="modal-body" id="intake-list"></div><div class="modal-footer"><button class="btn-primary" onclick="openIntakeQR()">Show QR for customers</button><button class="btn-ghost" onclick="closeModal(\'modal-intake\')">Close</button></div></div></div>'+
+  '<div class="modal-overlay" id="modal-waiverview"><div class="modal-sheet"><div class="modal-handle"></div><div class="modal-title">Signed Waiver</div><div class="modal-body" id="waiverview-body"></div><div class="modal-footer"><button class="btn-ghost" onclick="closeModal(\'modal-waiverview\')">Close</button></div></div></div>'+
+  '<div class="modal-overlay" id="modal-intakeqr"><div class="modal-sheet"><div class="modal-handle"></div><div class="modal-title">Customer intake page</div><div class="modal-body" style="text-align:center;"><img src="/intake-qr.png" alt="QR code for the customer intake page" style="width:230px;height:230px;max-width:100%;"/><p style="font-size:.82rem;margin:10px 0 2px;">Customers scan this to enter their sizing and sign the waiver.</p><p style="font-size:.72rem;color:#6b7280;margin:0 0 8px;">They only ever see that one page — never anyone else\'s information.</p><p id="intakeqr-url" style="font-size:.75rem;word-break:break-all;"></p></div><div class="modal-footer"><button class="btn-ghost" onclick="copyIntakeLink()">Copy link</button><button class="btn-primary" onclick="window.open(intakePageUrl(),\'_blank\')">Open page</button><button class="btn-ghost" onclick="closeModal(\'modal-intakeqr\')">Close</button></div></div></div>'+
   modalHTML()+
   '<div class="toast" id="toast"></div>';
   setTimeout(function(){var el=document.getElementById("new-start");if(el)el.value=new Date().toISOString().split("T")[0];},0);
@@ -240,13 +324,14 @@ function modalHTML(){
     '<div class="modal-body">'+
       '<div class="form-row"><div class="form-group"><label class="form-label">First Name</label><input class="form-input" id="new-fn" placeholder="First name"/></div>'+
       '<div class="form-group"><label class="form-label">Last Name</label><input class="form-input" id="new-ln" placeholder="Last name"/></div></div>'+
-      '<div class="form-group"><label class="form-label">Package</label><select class="form-select" id="new-pkg">'+
+      '<div class="form-group"><label class="form-label">Package</label><select class="form-select" id="new-pkg" onchange="onPkgChange(this.value)">'+
         '<optgroup label="SKI PACKAGES"><option>Adult Ski Package</option><option>High Performance Ski Package</option><option>Youth Ski Package</option><option>Kids Ski Package</option></optgroup>'+
         '<optgroup label="SNOWBOARD PACKAGES"><option>Adult Snowboard Package</option><option>Performance Snowboard Package</option><option>Youth Snowboard Package</option></optgroup>'+
         '<optgroup label="SINGLES"><option>Ski Rental</option><option>Snowboard Rental</option><option>Snowboard Boots</option><option>Ski Poles</option><option>Ski Helmet</option></optgroup>'+
+        '<optgroup label="SEASONAL"><option>Adult Seasonal Ski</option><option>Adult Seasonal Snowboard</option><option>Kids Seasonal Ski</option><option>Kids Seasonal Snowboard</option></optgroup>'+
       '</select></div>'+
       '<div class="form-row"><div class="form-group"><label class="form-label">Start Date</label><input class="form-input" id="new-start" type="date"/></div>'+
-      '<div class="form-group"><label class="form-label">Days</label><select class="form-select" id="new-days"><option value="1">1 day</option><option value="3">2 for 3</option><option value="4">3 for 4</option><option value="5">4 for 5</option></select></div></div>'+
+      '<div class="form-group" id="new-days-group"><label class="form-label">Days</label><select class="form-select" id="new-days"><option value="1">1 day</option><option value="3">2 for 3</option><option value="4">3 for 4</option><option value="5">4 for 5</option></select></div></div>'+
       '<div class="form-group"><label class="form-label">Phone</label><input class="form-input" id="new-phone" placeholder="(000) 000-0000"/></div>'+
     '</div>'+
     '<div class="modal-footer"><button class="btn-ghost" onclick="closeModal(\'modal-new\')">Cancel</button><button class="btn-primary" onclick="createRental()">Create &amp; Setup →</button></div>'+
@@ -339,6 +424,7 @@ function renderCard(r){
   var pb='<span class="badge badge-pickup"><svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Pickup</span>';
   var qb=r.isSeasonal?'<span class="badge" style="background:#1864ab;color:#fff;">SEASONAL'+(r.ageGroup?" · "+r.ageGroup.toUpperCase():"")+'</span>':"";
   var db=r.isDelivery?'<span class="badge" style="background:#e8590c;color:#fff;">🚚 DELIVERY</span>':"";
+  var xb=r.shopifyCancelledAt?'<span class="badge" style="background:#c92a2a;color:#fff;">CANCELLED</span>':"";
   var wb=r.waiver?'<span class="badge badge-waiver"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Waiver</span>':'<span class="badge badge-nowaiver"><svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>No Waiver</span>';
   var rb=r.isReturning?'<span class="badge badge-returning"><svg viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>Returning</span>':"";
   var mb=r.isMinor?'<span class="badge badge-minor">👤 Minor</span>':"";
@@ -359,7 +445,7 @@ function renderCard(r){
     '</div>':"";
   return'<div class="rcard'+sel+'" id="rcard-'+r.id+'" onclick="selectRental('+r.id+')">'+
     '<div class="rcard-top"><div><div class="rcard-name">'+r.name+'</div><div class="rcard-pkg">'+r.package+'</div></div>'+ot+'</div>'+
-    '<div class="rcard-badges">'+qb+db+sb+pb+rb+wb+mb+'</div>'+
+    '<div class="rcard-badges">'+xb+qb+db+sb+pb+rb+wb+mb+'</div>'+
     '<div class="rcard-info"><div class="rcard-info-row"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'+r.startDate+' → '+r.endDate+(r.isSeasonal?'':' · '+r.days+' day'+(r.days!==1?'s':''))+'</div>'+ct+'</div>'+
     '<div class="rcard-actions">'+pa+'</div>'+sa+'</div>';
 }
@@ -378,7 +464,7 @@ function renderSetupView(r){
   var isSnow=(r.rentalType||"").toLowerCase().includes("snowboard")||(r.package||"").toLowerCase().includes("snowboard");
   var din=calcDIN(r.weight,r.heightFt,r.heightIn,r.bsl,r.age,r.experience,r.skierType);
   var rec=recommendedLength(r.weight,r.heightFt,r.heightIn,r.experience,isSnow?"snowboard":"ski");
-  var dinDisp=din?'<span class="din-badge'+(din>=5?" warn":"")+'">'+din+'</span>':'<span style="color:#9ca3af">Enter measurements</span>';
+  var dinDisp=dinBadgeHTML(r.weight,r.heightFt,r.heightIn,r.bsl,r.age,r.experience,r.skierType);
   var eqHtml=r.equipment.map(function(e,i){
     var parts=e.split("—");var n=parts[0]?parts[0].trim():"";var d=parts[1]?parts[1].trim():"";
     return'<div class="equip-item"><div class="equip-item-icon">'+getEquipIcon(e)+'</div><div class="equip-item-body">'+
@@ -464,7 +550,7 @@ function liveCalc(){
     if(dinEl)dinEl.innerHTML='<span style="color:#9ca3af;font-size:.9rem">Not applicable for snowboard</span>';
   } else {
     var din=calcDIN(w,hft,hin,bsl,age,exp,skt);
-    if(dinEl)dinEl.innerHTML=din?'<span class="din-badge'+(din>=5?" warn":"")+'">'+din+'</span>':'<span style="color:#9ca3af">Enter measurements</span>';
+    if(dinEl)dinEl.innerHTML=dinBadgeHTML(w,hft,hin,bsl,age,exp,skt);
   }
   if(recEl){
     var rec=recommendedLength(w,hft,hin,exp,isSnow?"snowboard":"ski");
@@ -538,7 +624,8 @@ function openProfile(id){
         (r.isSeasonal?row("Type",'<span style="color:#1864ab;font-weight:600;">SEASONAL'+(r.ageGroup?" ("+r.ageGroup+")":"")+'</span>'):row("Duration",r.days+" day"+(r.days!==1?"s":"")))+
         row("Pickup","Anytime 8:00am–9:30pm")+
         (r.isDelivery?row("Delivery Address",r.deliveryAddress||'<span style="color:#e03131;">Not captured — check Shopify order directly</span>'):"")+
-        row("Waiver",'<span style="color:'+(r.waiver?"#2f9e44":"#e03131")+'">'+(r.waiver?"✓ Signed":"Not signed")+'</span>')+
+        (r.shopifyCancelledAt?row("Shopify order",'<span style="color:#c92a2a;font-weight:600;">'+esc(r.shopifyCancelNote||"Cancelled")+(r.status==="out"?" — gear is still out, confirm it comes back":"")+'</span>'):"")+
+        row("Waiver",'<span style="color:'+(r.waiver?"#2f9e44":"#e03131")+'">'+(r.waiver?"✓ Signed":"Not signed")+'</span>'+(r.waiverIntakeId?' · <a href="#" onclick="viewWaiver('+r.waiverIntakeId+');return false;">View signed copy</a>':''))+
         (r.isMinor?row("Guardian",r.notes||"Not recorded"):"")+
       '</div>'+
       '<div class="detail-section"><div class="detail-section-title">Measurements</div>'+
@@ -571,14 +658,16 @@ function renderSettingsView(){
   '<div class="settings-body">'+
     '<div class="settings-section">'+
       '<div class="settings-row"><span class="settings-row-label">Staff PIN</span><span class="settings-row-val">Protected</span></div>'+
-      '<div class="settings-row" onclick="syncShopify()"><span class="settings-row-label">Shopify Sync</span><span class="settings-row-val">Tap to sync ›</span></div>'+
+      '<div class="settings-row" onclick="syncShopify()"><span class="settings-row-label">Shopify Sync</span><span class="settings-row-val">Last 60 days ›</span></div>'+
+      '<div class="settings-row" onclick="syncShopify(365)"><span class="settings-row-label">Import older orders</span><span class="settings-row-val">Last 12 months ›</span></div>'+
+      '<div class="settings-row" onclick="openIntakeQR()"><span class="settings-row-label">Customer intake page (QR)</span><span class="settings-row-val">Show ›</span></div>'+
       '<div class="settings-row" onclick="showToast(\'Export coming soon\',\'\')"><span class="settings-row-label">Backup Database</span><span class="settings-row-val">Download ›</span></div>'+
     '</div>'+
     '<div class="settings-section">'+
       '<div class="settings-row"><span class="settings-row-label">Pickup Window</span><span class="settings-row-val">8:00am – 9:30pm</span></div>'+
       '<div class="settings-row"><span class="settings-row-label">Location</span><span class="settings-row-val">Blue Mountain, ON</span></div>'+
-      '<div class="settings-row"><span class="settings-row-label">DIN Standard</span><span class="settings-row-val">ISO 11088 (verified against RentMaxZ)</span></div>'+
-      '<div class="settings-row"><span class="settings-row-label">Version</span><span class="settings-row-val">v2.1 · Live</span></div>'+
+      '<div class="settings-row"><span class="settings-row-label">DIN Standard</span><span class="settings-row-val">LOOK 2024/25 chart</span></div>'+
+      '<div class="settings-row"><span class="settings-row-label">Version</span><span class="settings-row-val">v2.2 · Live</span></div>'+
     '</div>'+
     '<p style="text-align:center;font-size:.72rem;color:#9ca3af;padding:16px;">Rentals are stored in Supabase. Tap Shopify Sync to pull in new orders.</p>'+
   '</div>';
@@ -615,7 +704,7 @@ function setStatus(id,status){
 /* ═══════════════════════════════════════════════════
    NEW RENTAL
 ═══════════════════════════════════════════════════ */
-function openNewRentalModal(){openModal("modal-new");}
+function openNewRentalModal(){pendingIntakeId=null;openModal("modal-new");}
 function createRental(){
   var fn=(document.getElementById("new-fn")||{}).value||"";
   var ln=(document.getElementById("new-ln")||{}).value||"";
@@ -629,8 +718,17 @@ function createRental(){
     ss=s.toLocaleDateString("en-CA",{month:"short",day:"numeric"});
     se=e.toLocaleDateString("en-CA",{month:"short",day:"numeric"});}
   var isSnow=pkg.toLowerCase().includes("snowboard");
-  var nr={id:Date.now(),name:name,firstName:fn,lastName:ln,package:pkg,status:"setup",order:null,isShopify:false,startDate:ss,endDate:se,days:dv,phone:phone,email:"",waiver:false,isMinor:false,isReturning:false,isOverdue:false,din:null,weight:null,heightFt:null,heightIn:null,shoe:null,bsl:null,age:null,experience:"Beginner",skierType:"Type I (Beginner/Cautious)",rentalType:isSnow?"Snowboard":"Ski",equipment:getDefaultEquipment(pkg),notes:""};
+  var seasonal=pkg.toLowerCase().includes("seasonal");
+  // The operational list filters on startISO/endISO, so a walk-in saved without them
+  // vanishes on the next refresh. Seasonal rentals deliberately have no end date.
+  var isoOf=function(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");};
+  var sISO=si||todayISO(),eISO=null;
+  if(!seasonal){var ed=new Date(sISO+"T00:00:00");ed.setDate(ed.getDate()+dv);eISO=isoOf(ed);}
+  var nr={id:Date.now(),name:name,firstName:fn,lastName:ln,package:pkg,status:"setup",order:null,isShopify:false,startDate:ss,endDate:seasonal?"End of Season":se,startISO:sISO,endISO:eISO,days:seasonal?null:dv,isSeasonal:seasonal,ageGroup:seasonal?(pkg.toLowerCase().includes("kids")?"kids":"adult"):null,phone:phone,email:"",waiver:false,isMinor:false,isReturning:false,isOverdue:false,din:null,weight:null,heightFt:null,heightIn:null,shoe:null,bsl:null,age:null,experience:"Beginner",skierType:"Type I (Beginner/Cautious)",rentalType:isSnow?"Snowboard":"Ski",equipment:getDefaultEquipment(pkg),notes:seasonal?"Seasonal rental — customer keeps equipment for the season, no short-term return date.":""};
+  var pendingIt=pendingIntakeId?intakeItems.find(function(x){return x.id===pendingIntakeId;}):null;
+  if(pendingIt){mergeIntake(nr,pendingIt);}
   rentals.unshift(nr);
+  if(pendingIt){markIntakeHandled(pendingIt.id);pendingIntakeId=null;}
   sb.from("rentals").insert(clientToRow(nr))
     .then(function(res){if(res.error)console.error("create rental failed:",res.error.message);})
     .catch(function(){});
@@ -639,7 +737,12 @@ function createRental(){
   showToast(name+" — created","success");
   openSetupWorkflow(nr.id);
 }
+function onPkgChange(v){var g=document.getElementById("new-days-group");if(g)g.style.display=String(v).toLowerCase().indexOf("seasonal")>-1?"none":"";}
 function getDefaultEquipment(pkg){
+  if(String(pkg).toLowerCase().indexOf("seasonal")>-1){
+    var sp=String(pkg).toLowerCase(),sk=sp.indexOf("kids")>-1?"Kids":"Adult";
+    return sp.indexOf("snowboard")>-1?[sk+" Snowboard + Bindings",sk+" Snowboard Boots"]:[sk+" Ski Pair",sk+" Ski Boots",sk+" Poles"];
+  }
   var p=pkg.toLowerCase();
   if(p.includes("adult ski")||p.includes("high perf")||p.includes("performance ski"))return["Adult Ski Pair","Adult Ski Boots","Adult Helmet","Adult Poles"];
   if(p.includes("youth ski")||p.includes("junior ski")||p.includes("kids ski"))return["Youth Ski Pair","Youth Ski Boots","Youth Helmet","Youth Poles"];
@@ -698,6 +801,7 @@ function isOperational(r,today){
   // missing data. Without this exception, a seasonal rental would sync
   // correctly but then silently disappear from the operational view,
   // since the check below requires a real endISO for everything else.
+  if(r.shopifyCancelledAt&&r.status==="setup")return false; // cancelled/refunded before any gear went out
   if(r.isSeasonal)return r.status!=="returned";
   // A rental is operational (visible in the active queue) only when it has
   // valid ISO dates AND has not already ended. Missing end date = NOT operational.
@@ -737,3 +841,109 @@ function showToast(msg,type){
   if(toastTimer)clearTimeout(toastTimer);
   toastTimer=setTimeout(function(){el.classList.remove("show");},2600);
 }
+
+
+/* ═══════════════════════════════════════════════════
+   CUSTOMER INTAKE (QR page → staff inbox)
+   Customers submit on the separate public /intake page,
+   which has no database access. Everything they typed is
+   untrusted text — it is HTML-escaped before display.
+═══════════════════════════════════════════════════ */
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(ch){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];});}
+// The signature image column is deliberately NOT listed — it's only fetched on demand in viewWaiver().
+var INTAKE_COLS="id,created_at,status,first_name,last_name,phone,email,order_number,rental_kind,age_group,is_seasonal,age,height_ft,height_in,weight,shoe_size,ability,stance,notes,waiver_signed_name,waiver_signer_role,waiver_signed_at";
+async function loadIntake(){
+  try{
+    var res=await sb.from("customer_intake").select(INTAKE_COLS).eq("status","new").order("id",{ascending:false}).limit(100);
+    if(!res.error)intakeItems=res.data||[];
+  }catch(e){}
+  renderIntakeBadge();
+}
+function renderIntakeBadge(){
+  var n=intakeItems.length,b=document.getElementById("intake-badge"),k=document.getElementById("intake-count");
+  if(k)k.textContent=n;if(b)b.classList.toggle("has-new",n>0);
+}
+function openIntakeInbox(){renderIntakeList();openModal("modal-intake");loadIntake().then(renderIntakeList);}
+function normOrder(s){return String(s||"").replace(/^#/,"").trim();}
+function matchRentalForIntake(it){
+  if(!it.order_number)return null;var n=normOrder(it.order_number);
+  return rentals.find(function(r){return r.status!=="returned"&&normOrder(r.order)===n;})||null;
+}
+function intakePackage(it){
+  var kind=it.rental_kind==="snowboard"?"Snowboard":"Ski",kids=it.age_group==="kids";
+  if(it.is_seasonal)return (kids?"Kids":"Adult")+" Seasonal "+kind;
+  if(kids)return kind==="Ski"?"Kids Ski Package":"Youth Snowboard Package";
+  return "Adult "+kind+" Package";
+}
+function abilityToSkierTypeClient(a){return a==="Advanced"?"Type III (Advanced/Aggressive)":a==="Intermediate"?"Type II (Intermediate)":"Type I (Beginner/Cautious)";}
+function mergeIntake(nr,it){
+  nr.firstName=it.first_name;nr.lastName=it.last_name;nr.name=(it.first_name+" "+it.last_name).trim();
+  if(!nr.phone&&it.phone)nr.phone=it.phone;if(!nr.email&&it.email)nr.email=it.email;
+  nr.age=it.age;nr.heightFt=it.height_ft;nr.heightIn=it.height_in;nr.weight=it.weight;nr.shoe=it.shoe_size;
+  nr.experience=it.ability;nr.skierType=abilityToSkierTypeClient(it.ability);nr.isMinor=it.age<18;
+  nr.waiver=true;nr.waiverIntakeId=it.id;nr.waiverSignedAt=it.waiver_signed_at;nr.waiverSignedName=it.waiver_signed_name;
+  var bits=["Self-entered by customer via QR"];if(it.stance)bits.push("stance: "+it.stance);if(it.notes)bits.push(it.notes);
+  nr.notes=((nr.notes?nr.notes+" · ":"")+bits.join(" · ")).slice(0,500);
+}
+function renderIntakeList(){
+  var el=document.getElementById("intake-list");if(!el)return;
+  if(!intakeItems.length){el.innerHTML='<p style="text-align:center;color:#6b7280;padding:20px 0;">No new customer submissions yet. Customers send their info by scanning the QR code — tap “Show QR for customers” below.</p>';return;}
+  el.innerHTML=intakeItems.map(function(it){
+    var match=matchRentalForIntake(it),when=new Date(it.created_at).toLocaleTimeString("en-CA",{hour:"numeric",minute:"2-digit"});
+    var tags='<span class="badge" style="background:#e5e7eb;color:#111;">'+esc(it.age_group==="kids"?"KIDS":"ADULT")+' · '+esc(it.rental_kind.toUpperCase())+'</span>'+
+      (it.is_seasonal?' <span class="badge" style="background:#1864ab;color:#fff;">SEASONAL</span>':'')+
+      ' <span class="badge" style="background:#d3f9d8;color:#2f9e44;">✓ Waiver signed'+(it.waiver_signer_role==="guardian"?' (guardian)':'')+'</span>';
+    var size=esc(it.age)+' yrs · '+esc(it.height_ft)+"'"+esc(it.height_in)+'" · '+esc(it.weight)+' lb · shoe '+esc(it.shoe_size)+' · '+esc(it.ability)+(it.stance?' · '+esc(it.stance):'');
+    return '<div class="intake-card"><div style="display:flex;justify-content:space-between;gap:8px;"><strong>'+esc(it.first_name)+' '+esc(it.last_name)+'</strong><span style="color:#6b7280;font-size:.75rem;">'+esc(when)+'</span></div>'+
+      '<div style="margin:6px 0;">'+tags+'</div><div style="font-size:.82rem;">'+size+'</div>'+
+      '<div style="font-size:.78rem;color:#6b7280;margin-top:4px;">'+esc(it.phone||it.email||"")+(it.order_number?' · Order '+esc(it.order_number):'')+'</div>'+
+      (it.notes?'<div style="font-size:.78rem;margin-top:4px;">“'+esc(it.notes)+'”</div>':'')+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">'+
+        (match?'<button class="btn-primary" style="flex:1;" onclick="applyIntakeToRental('+it.id+','+match.id+')">Apply to '+esc(match.order||"rental")+'</button>':'')+
+        '<button class="'+(match?'btn-ghost':'btn-primary')+'" style="flex:1;" onclick="openNewFromIntake('+it.id+')">Create rental</button>'+
+        '<button class="btn-ghost" onclick="viewWaiver('+it.id+')">Waiver</button>'+
+        '<button class="btn-ghost" onclick="markIntakeHandled('+it.id+')">Dismiss</button></div></div>';
+  }).join("");
+}
+function markIntakeHandled(id){
+  intakeItems=intakeItems.filter(function(x){return x.id!==id;});renderIntakeBadge();renderIntakeList();
+  sb.from("customer_intake").update({status:"handled"}).eq("id",id).then(function(res){if(res.error)console.error("intake update failed:",res.error.message);});
+}
+function openNewFromIntake(id){
+  var it=intakeItems.find(function(x){return x.id===id;});if(!it)return;
+  closeModal("modal-intake");openModal("modal-new");pendingIntakeId=id;
+  var set=function(i,v){var e=document.getElementById(i);if(e)e.value=v;};
+  set("new-fn",it.first_name);set("new-ln",it.last_name);set("new-phone",it.phone||"");
+  var pkg=intakePackage(it);set("new-pkg",pkg);onPkgChange(pkg);
+}
+function applyIntakeToRental(iid,rid){
+  var it=intakeItems.find(function(x){return x.id===iid;}),r=rentals.find(function(x){return x.id===rid;});if(!it||!r)return;
+  mergeIntake(r,it);r.firstName=r.firstName||it.first_name;
+  persistRental(r);markIntakeHandled(iid);closeModal("modal-intake");
+  showToast("Customer info and signed waiver added to "+(r.name||"rental"),"success");
+  renderRentalsView();openSetupWorkflow(r.id);
+}
+async function viewWaiver(id){
+  var body=document.getElementById("waiverview-body");if(!body)return;
+  body.innerHTML='<p style="text-align:center;color:#6b7280;">Loading…</p>';openModal("modal-waiverview");
+  var res=await sb.from("customer_intake").select("waiver_signature,waiver_signed_name,waiver_signer_role,waiver_signed_at,waiver_version,first_name,last_name").eq("id",id).single();
+  if(res.error||!res.data){body.innerHTML='<p style="color:#c92a2a;">Couldn\'t load the signed waiver.</p>';return;}
+  var d=res.data,okSig=/^data:image\/png;base64,[A-Za-z0-9+\/]+={0,2}$/.test(d.waiver_signature||"");
+  body.innerHTML='<div style="font-size:.85rem;line-height:1.7;"><strong>Renter:</strong> '+esc(d.first_name)+' '+esc(d.last_name)+'<br><strong>Signed by:</strong> '+esc(d.waiver_signed_name)+' ('+esc(d.waiver_signer_role)+')<br><strong>When:</strong> '+esc(new Date(d.waiver_signed_at).toLocaleString("en-CA"))+'<br><strong>Waiver version:</strong> '+esc(d.waiver_version)+'</div>'+
+    (okSig?'<img alt="Signature" src="'+d.waiver_signature+'" style="width:100%;max-width:320px;border:1px solid #ddd;border-radius:8px;margin-top:10px;background:#fff;">':'<p style="color:#c92a2a;">No valid signature image on file.</p>');
+}
+
+/* Nothing leaves the shop without a signed waiver. Wraps every path that marks a rental Out;
+   staff can still collect the signature in-app via the existing waiver screen. */
+function needWaiver(r){showToast("Waiver must be signed before this goes out","error");openWaiverModal(r.id);}
+(function(){
+  var rentalById=function(id){return rentals.find(function(x){return x.id===id;});};
+  var _saveSetup=saveSetup;saveSetup=function(id){var r=rentalById(id);if(r&&!r.waiver){needWaiver(r);return;}return _saveSetup(id);};
+  var _markSetupDone=markSetupDone;markSetupDone=function(id){var r=rentalById(id);if(r&&!r.waiver){needWaiver(r);return;}return _markSetupDone(id);};
+  var _setStatus=setStatus;setStatus=function(id,status){var r=rentalById(id);if(status==="out"&&r&&!r.waiver){closeModal("modal-status");needWaiver(r);return;}return _setStatus(id,status);};
+})();
+
+/* Customer intake page: staff can show the QR on a tablet/phone, copy the link, or open the page. */
+function intakePageUrl(){return location.origin+"/intake.html";}
+function openIntakeQR(){var u=document.getElementById("intakeqr-url");if(u)u.textContent=intakePageUrl();closeModal("modal-intake");openModal("modal-intakeqr");}
+function copyIntakeLink(){var u=intakePageUrl();if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(u).then(function(){showToast("Link copied","success");}).catch(function(){showToast(u,"");});}else{showToast(u,"");}}

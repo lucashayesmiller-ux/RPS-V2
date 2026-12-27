@@ -50,6 +50,8 @@ function toRow(r) {
     shopify_variant_id: r.shopifyVariantId || null,
     is_delivery: !!r.isDelivery,
     delivery_address: r.deliveryAddress || null,
+    shopify_cancelled_at: r.shopifyCancelledAt || null,
+    shopify_cancel_note: r.shopifyCancelNote || null,
   };
 }
 

@@ -1,10 +1,10 @@
 /**
- * Rental Manager Service Worker v2.0.4
+ * Rental Manager Service Worker v2.2.0
  * Bump CACHE_VERSION on every deploy to force clients to update.
  * API calls are never cached — always network-only.
  */
 
-const CACHE_VERSION = 'rps-rentals-v2.0.4';
+const CACHE_VERSION = 'rps-rentals-v2.2.0';
 const SHELL = ['/', '/index.html', '/trekker.css', '/trekker.js', '/manifest.json'];
 
 self.addEventListener('install', e => {
@@ -27,6 +27,10 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
+
+  // Public customer intake page — never intercept or cache it (it carries the
+  // waiver wording, so a stale cached copy must never be served).
+  if (url.pathname === '/intake' || url.pathname === '/intake.html') return;
 
   // API — always network, never cache
   if (url.pathname.startsWith('/api/')) {

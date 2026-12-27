@@ -260,3 +260,111 @@ locate during a busy setup rush without disrupting the existing filter.
 **Migration**: run `supabase/migration-add-seasonal.sql` once, in
 addition to `schema.sql` and `migration-add-iso-dates.sql` if not
 already run. Safe to re-run.
+
+## Phones (iPhone + Android) and customer QR intake
+
+**Phones**: the app is a web app — open `https://<your-site>.netlify.app` in Safari (iPhone)
+or Chrome (Android), sign in, then Share → *Add to Home Screen* (iPhone) / ⋮ → *Install app*
+(Android). No App Store / Play Store needed. `manifest.json` + icons make it launch full-screen.
+(`sw.js` is intentionally *not* registered: a caching service worker risks staff running stale
+code after a deploy, and the app needs live data anyway.)
+
+**Customer QR intake** — print `rps-intake-qr.png` and post it at the counter / on tags.
+- QR → `/intake` (a separate, public page, `frontend/intake.html`). It loads **none** of the staff
+  app code and has **no database credentials**. It posts one constrained form to
+  `/api/intake` (`netlify/functions/intake.js`), which validates every field, rate-limits, and
+  inserts as the staff user. The endpoint never returns stored data and has no read path, so a
+  customer cannot see — or look up — anyone else's information. After submitting they see only a
+  thank-you screen (never the dashboard).
+- Customers enter name/contact, optional online order #, ski/snowboard, adult/kid, seasonal or
+  short-term, sizing, and **sign the waiver** (typed name + finger signature; a parent/guardian
+  must sign for anyone under 18). A family can add another renter without retyping contact info.
+- Staff see a 📥 badge in the top bar. Each submission offers **Apply to #order** (when the order
+  number matches a Shopify rental), **Create rental** (opens the New form pre-filled), **Waiver**
+  (view the signed copy) and **Dismiss**. Customer-entered text is HTML-escaped before display.
+- **No rental can be marked Out without a signed waiver** (setup → Out, "Mark Out", and status
+  changes). If it's unsigned, the in-app waiver screen opens so staff can collect it at the counter.
+- Run `supabase/migration-add-customer-intake.sql`. `anon` has **no** policies on the new table.
+- The waiver text is the app's existing wording, version `RPS-2026-1` (`intake.js` + `intake.html`
+  must match; bump both when the wording changes). **Have Rick's / his insurer or lawyer review the
+  wording** — it currently says equipment "has been fitted" and the DIN was explained, which isn't
+  yet true when a customer signs on their phone before the in-store fitting.
+
+**Shopify re-sync no longer overwrites staff work.** Previously every manual sync / webhook retry
+rewrote the whole rental row (resetting status to Needs Setup and blanking DIN, boot length,
+measurements, notes and waiver). `netlify/functions/_lib/persist.js` now inserts new orders and, for
+existing ones, only refreshes Shopify-owned fields (delivery flag/address, seasonal flag, product IDs)
+and can only *set* the waiver flag, never clear it. Note: manual sync still reads only the 100 most
+recent Shopify orders.
+
+## DIN calculator — built from Rick's LOOK 2024/25 chart
+
+`frontend/trekker.js` (`DIN_TABLE`, `dinLookup`, `calcDIN`) is transcribed cell-for-cell from the shop's
+LOOK *Binding Adjustment Chart 2024/25* (16 skier codes A–P × 8 boot-sole-length columns). It replaces the
+original demo calculator, which ignored height, used 6 invented columns, applied a ×0.85/×1.15 multiplier and
+converted lb→kg (bumping skiers at the top of each weight band up a row). Against the LOOK chart the old
+calculator was **lower in ~80% of combinations, by 1.6–2.2 DIN on average (up to 5.5)**.
+
+How a setting is chosen: weight (lb, as printed) → code; from code H up, height (ft/in, as printed) also gives a
+code and the **lower** of the two is used → Type I stays on that code, **Type II moves one row down, Type III two**
+(skiers under 48 lb: maximum one row, per the card's footnote) → age ≤ 9 or ≥ 50 moves one row **up** → boot sole
+length picks the column. Blank cells on the printed chart return **no value** ("No chart value … set manually")
+instead of an invented number. The setup screen shows the skier code so staff can check it against the card.
+
+**Please verify**: the photographed card shows the table but not its printed Type/age rules. The Type shift above
+follows Marker's published chart, six independent calculators, and the card's own layout (rows N/O/P exist only
+as Type II/III shifts below the heaviest weight code; the "max one row under 48 lb" footnote only makes sense
+if Types can move more than one row). Confirm with Rick's technician using the worked examples in
+`tests/din.test.js` section 6. Existing rentals keep the DIN that was saved when they were fitted.
+
+## Tests
+
+`npm install && npm test` — 391 checks, no extra tooling: `tests/din.test.js` (every chart cell, band edges, type/age
+rules, hand-worked skiers, cross-check vs. an ISO-based chart), `tests/flows.test.js` (Shopify sync + webhook, delivery,
+all four seasonal products, family/mixed orders, walk-ins, waiver gate, overdue, returns, filters, re-sync safety),
+`tests/intake.test.js` (QR endpoint security + staff inbox). They run the real app/function code against fakes; they
+do not touch Shopify or Supabase.
+
+## Shopify link — what syncs, and how
+
+- **New orders**: the *Order creation* webhook → `netlify/functions/shopify-webhook.js` (HMAC-verified).
+- **Cancellations, refunds, edits**: add a second webhook, *Order update* (JSON) → the same URL. Updates only ever
+  modify rentals the app already has (they can never re-import an old order). A cancelled / fully refunded / voided
+  order is **flagged** (red CANCELLED badge); if the gear hadn't gone out it leaves the Needs Setup queue, if it is
+  already Out it stays visible so staff can chase it. Status, DIN and measurements are never changed automatically.
+- **🔄 Sync** reads **every page** of the last 60 days (250 orders/page, up to 12 pages) and skips orders that were
+  cancelled before they were ever imported. **Settings → Import older orders** asks for 12 months; Shopify only serves
+  the last 60 days unless the app token has the `read_all_orders` permission, and the app says so if that's the case.
+- Saving is bulk and non-destructive (`netlify/functions/_lib/persist.js`): ~3 database calls per 150 orders; re-syncing
+  never resets staff work.
+- Still one-way: nothing is written back to Shopify, and payment totals / inventory are not stored.
+- Run `supabase/migration-add-shopify-cancel.sql`.
+
+## Seasonal sizing — how customer-entered data is read
+
+`netlify/functions/_lib/shopify-mapping.js` (`parseSizing`) turns checkout answers into trusted numbers and says so in the
+rental's notes whenever it converted, rejected or assumed something (⚠ = please check, ℹ = FYI):
+weight (lb; "68 kg" is converted; 20–500 only), height (ft + in, "5'10\"", "178 cm", "5.5", total inches; 2–7 ft),
+age (1–99), shoe size (number kept, unit text like "US 8" kept in notes), ability (mapped onto the setup screen's
+choices and the DIN Type; unrecognised wording → Type I **and flagged**). Field names are matched forgivingly
+(suffixes, labels, underscores, a few synonyms); anything unrecognised is copied into the notes (max 4), nothing is
+silently dropped. Date of birth is never stored; fields starting with "_" are ignored; markup characters are stripped
+from every customer-typed text field. A seasonal rental lists what is "still needed from customer".
+
+Several renters: two seasonal packages under the same name (Jr/Sr, twins) are never merged; a seasonal line item with
+quantity 2+ becomes that many rentals ("1 of 2", "2 of 2") flagged as sharing one set of sizing.
+The DIN screen asks for height (instead of guessing from weight) from 92 lb up, as the chart requires.
+
+**Still a hypothesis until a real seasonal order is seen**: the field names and value formats. The tests prove the importer
+copes with a wide range of them, not that Shopify sends any particular one.
+
+## Finding the customer intake page
+
+The customer page is **`/intake.html`** (also reachable at `/intake`). The QR code points at the `.html` address because it
+works even if the `/intake` shortcut isn't deployed. Staff reach it from inside the app two ways: **📥 → Show QR for customers**
+and **Settings → Customer intake page (QR)** — both show the QR on screen (to scan from a tablet/phone), copy the link, or
+open the page. `frontend/intake-qr.png` is that QR; if the shop ever uses a different web address, regenerate it.
+`tests/deploy.test.js` fails if any file the page needs is missing, if the routing is wrong, or if the QR doesn't decode.
+
+**Quick live check**: `/intake.html` shows the customer form; `/api/intake` shows `{"error":"Method not allowed"}` (the
+function is deployed). If either shows the staff login or a 404, files are missing from the deployed repo.

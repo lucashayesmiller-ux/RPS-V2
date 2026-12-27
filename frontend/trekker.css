@@ -217,3 +217,8 @@ html,body{height:100%;font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-
   .modal-sheet{border-radius:16px 16px 0 0;}
   .din-result-row{flex-direction:column;gap:8px;}
 }
+
+/* Customer intake inbox */
+.intake-badge{height:36px;padding:0 10px;border-radius:18px;border:1px solid #30363d;background:transparent;color:#fff;cursor:pointer;display:flex;align-items:center;gap:5px;font-size:.78rem;font-weight:700;flex-shrink:0;white-space:nowrap;}
+.intake-badge.has-new{background:#e8590c;border-color:#e8590c;}
+.intake-card{border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:10px;}

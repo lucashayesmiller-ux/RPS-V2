@@ -33,6 +33,16 @@ function isDeliveryOrder(order, deliveryKeyword) {
   return lines.some((l) => (l.title || "").toLowerCase().includes(deliveryKeyword));
 }
 
+// A cancelled order, or one that was fully refunded / had its payment voided, is no longer a live
+// rental. We only RECORD this — staff still decide what to do if the gear is already out.
+function cancellationInfo(order) {
+  if (order.cancelled_at) return { at: order.cancelled_at, note: "Cancelled in Shopify" + (order.cancel_reason ? " (" + order.cancel_reason + ")" : "") };
+  const fs = String(order.financial_status || "").toLowerCase();
+  if (fs === "refunded") return { at: order.updated_at || new Date().toISOString(), note: "Fully refunded in Shopify" };
+  if (fs === "voided") return { at: order.updated_at || new Date().toISOString(), note: "Payment voided in Shopify" };
+  return null;
+}
+
 function formatAddress(addr) {
   if (!addr) return null;
   return [addr.address1, addr.address2, addr.city, addr.province, addr.zip]
@@ -112,21 +122,146 @@ function getSeasonalRentalType(lineItem) {
   };
 }
 
-// Strips a trailing "-xxxx" suffix token and checks the result against
-// KNOWN_BASE_KEYS — robust to suffix typos (e.g. real data had
-// "liab-agree-SRSR" where every sibling property used "-SRSP").
+// Property names for the seasonal products haven't been seen on a real order, so key matching is
+// deliberately forgiving: "Height (ft)" / "height_ft" / "height-ft-ASSR" all become "height-ft".
+// Aliases below are unambiguous synonyms only. Anything still unrecognised is kept in the rental's
+// notes (see otherInfo) rather than dropped, so no customer-entered data is silently lost.
+const KEY_ALIASES = {
+  "boot-size": "shoe-size", "shoe": "shoe-size", "shoe-sizes": "shoe-size", "boot": "shoe-size",
+  "skill-level": "ability", "skill": "ability", "ability-level": "ability", "riding-ability": "ability",
+  "skiing-ability": "ability", "snowboard-ability": "ability", "experience": "ability", "level": "ability", "skier-type": "ability",
+  "your-weight": "weight", "weight-lb": "weight", "weight-lbs": "weight", "weight-kg": "weight", "body-weight": "weight",
+  "height-feet": "height-ft", "height-ft-in": "height-ft", "feet": "height-ft", "height-inches": "height-in", "inches": "height-in",
+  "riding-stance": "stance", "snowboard-stance": "stance", "first": "first-name", "last": "last-name", "firstname": "first-name", "lastname": "last-name"
+};
 function normalizeKey(rawName) {
-  const key = (rawName || "").toLowerCase().replace(/_copy$/, "");
+  // Shopify's convention: line-item properties starting with "_" are hidden/system fields.
+  if (/^\s*_/.test(String(rawName || ""))) return "_" + String(rawName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const key = String(rawName || "").toLowerCase().replace(/_copy$/, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   if (KNOWN_BASE_KEYS.includes(key)) return key;
-  const stripped = key.replace(/-[a-z0-9]+$/, "");
+  if (KEY_ALIASES[key]) return KEY_ALIASES[key];
+  const stripped = key.replace(/-[a-z0-9]+$/, "");   // drop a per-product suffix token such as -ASSR (tolerates typos)
   if (KNOWN_BASE_KEYS.includes(stripped)) return stripped;
+  if (KEY_ALIASES[stripped]) return KEY_ALIASES[stripped];
   return key;
 }
 
 function normalizeProps(properties) {
   const out = {};
-  (properties || []).forEach((p) => { out[normalizeKey(p.name)] = p.value; });
+  (Array.isArray(properties) ? properties : []).forEach((p) => { if (p && typeof p === "object" && p.name !== undefined && p.name !== null && String(p.name) !== "") out[normalizeKey(p.name)] = p.value; });
   return out;
+}
+
+/* ───────────── customer-entered sizing: parsing + validation ─────────────
+   Everything below turns free-text checkout answers into numbers staff can trust, and says
+   so in the rental's notes whenever it had to convert, reject or assume something. */
+const clean = (s) => String(s == null ? "" : s).replace(/[\u0000-\u001f<>`]/g, " ").replace(/\s+/g, " ").trim();
+const short = (s, n) => clean(s).slice(0, n);
+const blank = (v) => v === undefined || v === null || String(v).trim() === "";
+function firstNumber(s) { const m = /-?\d+(?:[.,]\d+)?/.exec(String(s == null ? "" : s)); return m ? parseFloat(m[0].replace(",", ".")) : null; }
+const fromInches = (t) => ({ ft: Math.floor(t / 12), inch: t % 12 });
+
+function parseWeight(raw) {
+  if (blank(raw)) return { value: null };
+  const n = firstNumber(raw), s = String(raw).toLowerCase();
+  if (n === null) return { value: null, flag: '⚠ Weight "' + short(raw, 20) + '" isn\'t a number — ask the customer' };
+  const kg = /kg|kilo/.test(s), lb = kg ? Math.round(n * 2.20462) : n;
+  if (!(lb >= 20 && lb <= 500)) return { value: null, flag: '⚠ Weight "' + short(raw, 20) + '" is out of range — re-weigh at setup' };
+  return { value: Math.round(lb * 10) / 10, kgFrom: kg ? n : null, noUnit: !/lb|pound|kg|kilo/.test(s) };
+}
+function parseAge(raw) {
+  if (blank(raw)) return { value: null };
+  const n = firstNumber(raw);
+  if (n === null || n < 1 || n > 99) return { value: null, flag: '⚠ Age "' + short(raw, 20) + '" isn\'t valid — ask the customer' };
+  return { value: Math.floor(n) };
+}
+function parseCombinedHeight(raw) {
+  const t = String(raw).toLowerCase().trim(); let m;
+  if ((m = /(\d{2,3}(?:\.\d+)?)\s*cm/.exec(t))) return Object.assign(fromInches(Math.round(parseFloat(m[1]) / 2.54)), { note: "converted from cm" });
+  if ((m = /(\d)\s*(?:'|’|ft|feet|foot)\s*(\d{1,2})?/.exec(t))) return { ft: +m[1], inch: m[2] ? +m[2] : 0 };
+  if ((m = /^(\d{3})$/.exec(t)) && +m[1] >= 100 && +m[1] <= 230) return Object.assign(fromInches(Math.round(+m[1] / 2.54)), { note: "assumed cm" });
+  if ((m = /^(\d)[.,](\d{1,2})$/.exec(t))) {
+    if (m[2].length === 2 && +m[2] <= 11) return { ft: +m[1], inch: +m[2], note: "read as feet.inches" };
+    return Object.assign(fromInches(Math.round(parseFloat(m[1] + "." + m[2]) * 12)), { note: "read as decimal feet" });
+  }
+  return null;
+}
+function parseHeight(props) {
+  const f = props["height-ft"], i = props["height-in"], c = props["height"], flags = [];
+  let ft = null, inch = null;
+  if (!blank(c)) {
+    const r = parseCombinedHeight(c);
+    if (r) { ft = r.ft; inch = r.inch; if (r.note) flags.push('ℹ Height "' + short(c, 15) + '" ' + r.note); }
+    else flags.push('⚠ Height "' + short(c, 20) + '" not understood — measure at setup');
+  } else if (!blank(f) && /['’"]|cm/i.test(String(f))) {
+    const r = parseCombinedHeight(f);
+    if (r) { ft = r.ft; inch = r.inch; if (r.note) flags.push('ℹ Height "' + short(f, 15) + '" ' + r.note); }
+    else flags.push('⚠ Height "' + short(f, 20) + '" not understood — measure at setup');
+  } else {
+    if (!blank(f)) ft = firstNumber(f);
+    if (!blank(i)) inch = firstNumber(i);
+    if (ft === null && inch !== null && inch >= 24 && inch <= 95) { const r = fromInches(Math.round(inch)); ft = r.ft; inch = r.inch; flags.push("ℹ Height entered as total inches — converted"); }
+  }
+  if (ft !== null) ft = Math.round(ft);
+  if (ft !== null && (ft < 2 || ft > 7)) { flags.push("⚠ Height " + ft + " ft is out of range — measure at setup"); ft = null; inch = null; }
+  if (inch !== null && (inch < 0 || inch > 11.99)) { flags.push("⚠ Height inches (" + short(inch, 6) + ") out of range — measure at setup"); inch = null; }
+  if (ft === null) inch = null; // inches on their own are meaningless
+  if (ft !== null && inch === null) { inch = 0; flags.push("ℹ Height inches not entered (assumed 0)"); }
+  if (inch !== null) inch = Math.round(inch);
+  return { ft, inch, flags };
+}
+function parseShoe(raw) {
+  if (blank(raw)) return { value: null };
+  const n = firstNumber(raw);
+  if (n === null || n < 1 || n > 50) return { value: null, flag: '⚠ Shoe size "' + short(raw, 20) + '" not usable — measure at setup' };
+  return { value: n, units: /[a-z]/i.test(String(raw)) ? short(raw, 20) : null };
+}
+// Maps whatever the customer wrote onto the setup screen's own choices, plus the Type used by the DIN chart.
+function normalizeAbility(raw) {
+  const s = String(raw == null ? "" : raw).toLowerCase().trim();
+  if (!s) return { experience: "Beginner", type: 1, missing: true };
+  let m;
+  if ((m = /type\s*(iii|3)\b/.exec(s))) return { experience: "Advanced", type: 3 };
+  if ((m = /type\s*(ii|2)\b/.exec(s))) return { experience: "Intermediate", type: 2 };
+  if ((m = /type\s*(i|1)\b/.exec(s))) return { experience: "Beginner", type: 1 };
+  if (/expert|racer|racing|aggress/.test(s)) return { experience: "Expert", type: 3 };
+  if (/advanc|black|double/.test(s)) return { experience: "Advanced", type: 3 };
+  if (/interm|blue|moderate|average|confident/.test(s)) return { experience: "Intermediate", type: 2 };
+  if (/novice/.test(s)) return { experience: "Novice", type: 1 };
+  if (/begin|first|never|1st|new|green|learn|beginn/.test(s)) return { experience: "Beginner", type: 1 };
+  return { experience: "Beginner", type: 1, unrecognized: short(raw, 25) };
+}
+const TYPE_LABEL = { 1: "Type I (Beginner/Cautious)", 2: "Type II (Intermediate)", 3: "Type III (Advanced/Aggressive)" };
+
+// Properties we neither use nor deliberately drop. Kept in the notes so nothing the customer typed is lost.
+const HANDLED_KEYS = new Set(KNOWN_BASE_KEYS);
+function otherInfo(props) {
+  const out = [];
+  Object.keys(props).forEach((k) => {
+    if (HANDLED_KEYS.has(k) || k.charAt(0) === "_" || /birth|dob|card|cvv|password|ssn/.test(k)) return;
+    const v = short(props[k], 80); if (!v) return;
+    out.push(k.replace(/-[a-z0-9]{1,5}$/, "").replace(/-/g, " ") + ": " + v);
+  });
+  return out.slice(0, 4);
+}
+function parseSizing(props, seasonalInfo) {
+  const flags = [], w = parseWeight(props["weight"]), a = parseAge(props["age"]), h = parseHeight(props), s = parseShoe(props["shoe-size"]), ab = normalizeAbility(props["ability"]);
+  [w.flag, a.flag, s.flag].forEach((f) => { if (f) flags.push(f); }); h.flags.forEach((f) => flags.push(f));
+  if (w.kgFrom !== null && w.kgFrom !== undefined) flags.push("ℹ Weight entered as " + w.kgFrom + " kg — converted to " + w.value + " lb");
+  if (w.value !== null && a.value !== null) {
+    if (w.noUnit && a.value >= 16 && w.value < 75) flags.push("⚠ Weight " + w.value + " (no unit) is low for age " + a.value + " — could be kg, re-weigh");
+    if (a.value < 16 && w.value > 200) flags.push("⚠ Weight " + w.value + " is high for age " + a.value + " — re-weigh");
+  }
+  if (s.units) flags.push('ℹ Shoe size as entered: "' + s.units + '"');
+  if (ab.unrecognized) flags.push('⚠ Ability "' + ab.unrecognized + '" not recognised — Type I assumed until fitted');
+  if (seasonalInfo && seasonalInfo.seasonal) {
+    if (ab.missing) flags.push("ℹ No ability entered — confirm skier type at setup");
+    const need = []; if (w.value === null) need.push("weight"); if (h.ft === null) need.push("height"); if (a.value === null) need.push("age");
+    if (need.length) flags.push("ℹ Still needed from customer: " + need.join(", "));
+    if (a.value !== null && seasonalInfo.ageGroup === "kids" && a.value >= 16) flags.push("⚠ Review: purchased as Kids but entered age " + a.value + " — confirm with customer at setup.");
+    if (a.value !== null && seasonalInfo.ageGroup === "adult" && a.value < 16) flags.push("⚠ Review: purchased as Adult but entered age " + a.value + " — confirm with customer at setup.");
+  }
+  return { weight: w.value, heightFt: h.ft, heightIn: h.inch, shoe: s.value, age: a.value, experience: ab.experience, skierType: TYPE_LABEL[ab.type], flags };
 }
 
 function numOrNull(v) {
@@ -190,9 +325,7 @@ function parseDaysFromVariant(lineItem) {
 }
 
 function abilityToSkierType(ability) {
-  if (/advanc|expert/i.test(ability)) return "Type III (Advanced/Aggressive)";
-  if (/interm/i.test(ability)) return "Type II (Intermediate)";
-  return "Type I (Beginner/Cautious)";
+  return TYPE_LABEL[normalizeAbility(ability).type];
 }
 
 // Groups an order's rental line items by (first + last name) so one
@@ -205,11 +338,27 @@ function groupLineItemsByPerson(rentalLines) {
     const props = normalizeProps(li.properties || []);
     const first = props["first-name"] || "";
     const last  = props["last-name"]  || "";
-    const key   = (first + " " + last).trim().toLowerCase() || ("li-" + li.id);
+    const base  = (first + " " + last).trim().toLowerCase() || ("li-" + li.id);
+    let key = base;
+    // A seasonal package is one whole renter. Two of them under the same name (Jr/Sr, twins, a parent
+    // who typed their own name for the child) are two renters — never merge them into one rental.
+    if (isSeasonalRentalItem(li)) { let k = 1; while (groups[key] && groups[key].some((g) => isSeasonalRentalItem(g.lineItem))) { k++; key = base + "#" + k; } }
     if (!groups[key]) { groups[key] = []; order.push(key); }
     groups[key].push({ lineItem: li, props });
   });
   return order.map((key) => groups[key]);
+}
+
+// "Adult Seasonal Ski" × 2 on one line item has ONE set of sizing answers but two renters. Expand it to
+// one rental per unit (ids derived from the line item id so re-syncs stay idempotent) and flag the copies.
+function expandSeasonalQuantities(lines) {
+  const out = [];
+  lines.forEach((li) => {
+    const q = Math.min(10, Math.max(1, parseInt(li.quantity, 10) || 1));
+    if (q === 1 || !isSeasonalRentalItem(li)) { out.push(li); return; }
+    for (let i = 1; i <= q; i++) out.push(i === 1 ? Object.assign({}, li, { _copyIndex: 1, _copyTotal: q }) : Object.assign({}, li, { id: li.id * 10 + i, _copyIndex: i, _copyTotal: q }));
+  });
+  return out;
 }
 
 function mapGroupToRental(order, group) {
@@ -219,9 +368,9 @@ function mapGroupToRental(order, group) {
   const shipping = order.shipping_address || {};
   const billing  = order.billing_address  || {};
 
-  const firstName = props["first-name"] || customer.first_name || billing.first_name || "";
-  const lastName  = props["last-name"]  || customer.last_name  || billing.last_name  || "";
-  const name      = (firstName + " " + lastName).trim() || order.email || "Shopify Customer";
+  const firstName = short(props["first-name"] || customer.first_name || billing.first_name || "", 60);
+  const lastName  = short(props["last-name"]  || customer.last_name  || billing.last_name  || "", 60);
+  const name      = (firstName + " " + lastName).trim() || short(order.email, 100) || "Shopify Customer";
 
   const pkg       = primary.lineItem.title || "Rental";
   const equipment = group.map((g) => g.lineItem.title || "Rental");
@@ -236,7 +385,7 @@ function mapGroupToRental(order, group) {
   const waiverAgreed = !!(props["liab-agree"] && props["return-agreement"]);
 
   const noteParts = [];
-  if (order.note) noteParts.push(order.note);
+  if (order.note) noteParts.push(short(order.note, 200));
   group.forEach((g) => {
     if (g.props["helmet-size"]) {
       noteParts.push((g.lineItem.title || "Item") + " — helmet size " + g.props["helmet-size"]);
@@ -250,11 +399,16 @@ function mapGroupToRental(order, group) {
     // is never used to silently reclassify adult vs kids. If it looks
     // inconsistent (kids product, age 16+), flag it for a staff look
     // instead of guessing which one is wrong.
-    const customerAge = numOrNull(props["age"]);
-    if (seasonalInfo.ageGroup === "kids" && customerAge !== null && customerAge >= 16) {
-      noteParts.push("⚠ Review: purchased as Kids but entered age " + customerAge + " — confirm with customer at setup.");
-    }
   }
+
+  const sz = parseSizing(props, seasonalInfo);
+  sz.flags.forEach((f) => noteParts.push(f));
+  const stance = props["stance"] ? short(props["stance"], 20) : "";
+  if (stance) noteParts.push("Stance: " + stance);
+  if (props["foot-width"]) noteParts.push("Foot width: " + short(props["foot-width"], 20));
+  const other = otherInfo(props); if (other.length) noteParts.push("Other info — " + other.join("; "));
+  const copyTotal = primary.lineItem._copyTotal || 0, copyIdx = primary.lineItem._copyIndex || 0;
+  if (copyTotal > 1) noteParts.push("⚠ Bought as quantity " + copyTotal + " (rental " + copyIdx + " of " + copyTotal + ") with only one set of sizing — get the other renter's details at setup");
 
   // ── Dates ───────────────────────────────────────────────────────────────
   // startISO: YYYY-MM-DD used for date comparisons (never null if we have any date)
@@ -295,8 +449,8 @@ function mapGroupToRental(order, group) {
     // ("Adult Seasonal Snowboard Rental") — only append a variant suffix
     // if there's a real one, not Shopify's "Default Title" placeholder
     // for single-variant products.
-    package: seasonalInfo.seasonal && seasonalInfo.packageType && seasonalInfo.packageType !== "Default Title"
-      ? (pkg + " — " + seasonalInfo.packageType) : pkg,
+    package: (seasonalInfo.seasonal && seasonalInfo.packageType && seasonalInfo.packageType !== "Default Title"
+      ? (pkg + " — " + seasonalInfo.packageType) : pkg) + (copyTotal > 1 ? " (" + copyIdx + " of " + copyTotal + ")" : ""),
     status:           "setup",
     order:            order.name,
     isShopify:        true,
@@ -311,40 +465,43 @@ function mapGroupToRental(order, group) {
     ageGroup:   seasonalInfo.seasonal ? seasonalInfo.ageGroup : null,
     shopifyProductId: seasonalInfo.shopifyProductId,
     shopifyVariantId: seasonalInfo.shopifyVariantId,
-    phone:   customer.phone || shipping.phone || billing.phone || "",
-    email:   order.email    || customer.email || "",
+    phone:   short(customer.phone || shipping.phone || billing.phone || "", 30),
+    email:   short(order.email || customer.email || "", 100),
     waiver:      waiverAgreed,
     isMinor:     false,
     isReturning: (customer.orders_count || 0) > 1,
     isOverdue:   false,
     din:      null,
-    weight:   numOrNull(props["weight"]),
-    heightFt: numOrNull(props["height-ft"]),
-    heightIn: numOrNull(props["height-in"]),
-    shoe:     numOrNull(props["shoe-size"]),
+    weight:   sz.weight,
+    heightFt: sz.heightFt,
+    heightIn: sz.heightIn,
+    shoe:     sz.shoe,
     bsl:      null,
-    age:      numOrNull(props["age"]),
-    experience: ability || "Beginner",
-    skierType:  abilityToSkierType(ability),
+    age:      sz.age,
+    experience: sz.experience,
+    skierType:  sz.skierType,
     // SKU-map takes priority when configured (consistent with ageGroup's
     // own priority above); falls back to the title/variant check
     // otherwise. Non-seasonal rentals are unaffected — isSnow alone still
     // governs those exactly as before.
     rentalType: seasonalInfo.seasonal ? seasonalInfo.equipmentType : (isSnow ? "Snowboard" : "Ski"),
     equipment,
-    notes: noteParts.join(" · "),
+    notes: noteParts.join(" · ").slice(0, 700),
   };
 }
 
 function mapOrderToRentals(order, keyword, deliveryKeyword) {
-  const rentalLines = (order.line_items || []).filter((li) => isRentalLineItem(li, keyword));
+  const rentalLines = expandSeasonalQuantities((order.line_items || []).filter((li) => isRentalLineItem(li, keyword)));
   const groups = groupLineItemsByPerson(rentalLines);
   const delivery = isDeliveryOrder(order, deliveryKeyword || "delivery");
-  const deliveryAddress = delivery ? formatAddress(order.shipping_address) : null;
+  const deliveryAddress = delivery ? (short(formatAddress(order.shipping_address), 200) || null) : null;
+  const cancel = cancellationInfo(order);
   return groups.map((g) => {
     const rental = mapGroupToRental(order, g);
     rental.isDelivery = delivery;
     rental.deliveryAddress = deliveryAddress;
+    rental.shopifyCancelledAt = cancel ? cancel.at : null;
+    rental.shopifyCancelNote = cancel ? cancel.note : null;
     return rental;
   });
 }
