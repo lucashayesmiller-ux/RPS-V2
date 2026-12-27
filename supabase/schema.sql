@@ -62,7 +62,7 @@ create index if not exists rentals_start_date_idx on rentals (start_date);
    publishable key alone (visible to anyone via page source) grants NO
    access to this table — RLS denies everything to `anon`. The passcode
    is the actual password to a real account, so treat it like one (not
-   "123456") — it's now the only thing standing between the internet and
+   "[old test password removed]") — it's now the only thing standing between the internet and
    customer names, contact info, and physical measurements (including for
    minors) stored here.
 
