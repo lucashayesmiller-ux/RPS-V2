@@ -137,7 +137,7 @@ var RENTALS=[
    STATE
 ═══════════════════════════════════════════════════ */
 var rentals=[];
-var selectedId=null,currentView="rentals",searchQuery="",filterStatus="all",filterSeasonal="all",pin="";
+var selectedId=null,currentView="rentals",searchQuery="",filterStatus="all",filterSeasonal="all",filterDate="all",dateSort="asc",customDateStart="",customDateEnd="",pin="";
 var intakeItems=[],pendingIntakeId=null,intakeTimer=null;
 
 /* ═══════════════════════════════════════════════════
@@ -415,7 +415,22 @@ function renderRentalsView(){
   var today=new Date(),todayStr=today.toLocaleDateString("en-CA",{month:"long",day:"numeric",year:"numeric"}),s=computeStats();
   c.innerHTML=
     '<div class="datebar"><div class="date-indicator"></div><span class="date-label">Today: '+todayStr+'</span>'+
-    '<button class="filter-btn" onclick="cycleFilter()">'+(filterStatus==="all"?"All ▾":filterStatus==="active"?"Active ▾":"Returned ▾")+'</button>'+
+    '<button class="filter-btn" onclick="setDateFilter(\'today\')">'+(filterDate==="today"?"Today ✓":"Today")+'</button>'+
+'<button class="filter-btn" onclick="setDateFilter(\'tomorrow\')">'+(filterDate==="tomorrow"?"Tomorrow ✓":"Tomorrow")+'</button>'+
+'<button class="filter-btn" onclick="setDateFilter(\'week\')">'+(filterDate==="week"?"This Week ✓":"This Week")+'</button>'+
+'<button class="filter-btn" onclick="setDateFilter(\'all\')">'+(filterDate==="all"?"All Dates ✓":"All Dates")+'</button>'+
+'<button class="filter-btn" onclick="setDateFilter(\'custom\')">'+(filterDate==="custom"?"Custom ✓":"Custom")+'</button>'+
+    (filterDate==="custom"?
+      '<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">'+
+      '<input type="date" class="filter-btn" id="custom-date-start" aria-label="Start date" value="'+customDateStart+'" style="border-radius:8px;"/>'+
+      '<span style="font-size:.78rem;color:#6b7280;">to</span>'+
+      '<input type="date" class="filter-btn" id="custom-date-end" aria-label="End date" value="'+customDateEnd+'" style="border-radius:8px;"/>'+
+      '<button class="filter-btn" onclick="applyCustomDateFilter()">Apply</button>'+
+      '<button class="filter-btn" onclick="clearCustomDateFilter()">Clear</button>'+
+      '</span>'
+      :'')+
+'<button class="filter-btn" onclick="toggleDateSort()">Pickup '+(dateSort==="asc"?"↑":"↓")+'</button>'+
+'<button class="filter-btn" onclick="cycleFilter()">'+(filterStatus==="all"?"All ▾":filterStatus==="active"?"Active ▾":"Returned ▾")+'</button>'+
     '<button class="filter-btn" onclick="cycleSeasonalFilter()">'+(filterSeasonal==="all"?"All Types ▾":filterSeasonal==="seasonal"?"Seasonal ▾":"Regular ▾")+'</button>'+
     '<button class="new-btn" onclick="openNewRentalModal()"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>New</button></div>'+
     '<div class="stats-bar">'+
@@ -435,7 +450,7 @@ function renderRentalList(){
   var g={setup:filtered.filter(function(r){return r.status==="setup";}),overdue:filtered.filter(function(r){return r.status==="overdue";}),out:filtered.filter(function(r){return r.status==="out";}),returned:filtered.filter(function(r){return r.status==="returned";})};
   var html="";
   if(g.setup.length){html+='<div class="section-head">⚙ Needs Setup <span class="section-count">'+g.setup.length+'</span></div>';g.setup.forEach(function(r){html+=renderCard(r);});}
-  var outAll=g.overdue.concat(g.out);
+  var outAll=g.overdue.concat(g.out).sort(compareRentalPickup);
   if(outAll.length){html+='<div class="section-head">🎿 Out <span class="section-count">'+outAll.length+'</span></div>';outAll.forEach(function(r){html+=renderCard(r);});}
   if(g.returned.length){html+='<div class="section-head">✓ Returned <span class="section-count">'+g.returned.length+'</span></div>';g.returned.forEach(function(r){html+=renderCard(r);});}
   return html;
@@ -809,16 +824,79 @@ function cycleFilter(){var c={all:"active",active:"returned",returned:"all"};fil
 function cycleSeasonalFilter(){var c={all:"seasonal",seasonal:"regular",regular:"all"};filterSeasonal=c[filterSeasonal]||"all";renderRentalsView();}
 function getFilteredRentals(){
   var today=todayISO();
-  // Exclude historical and incomplete rentals from the operational dashboard.
-  // A rental only appears if: it is returned OR it has valid ISO dates with endISO >= today
-  // (seasonal rentals are always "operational" until returned — see isOperational()).
   var r=rentals.filter(function(x){return x.status==="returned"||isOperational(x,today);});
-  if(searchQuery)r=r.filter(function(x){return x.name.toLowerCase().includes(searchQuery)||(x.order&&x.order.toLowerCase().includes(searchQuery))||x.package.toLowerCase().includes(searchQuery);});
+
+  if(searchQuery)r=r.filter(function(x){
+    return (x.name||"").toLowerCase().includes(searchQuery)||
+      (x.order||"").toLowerCase().includes(searchQuery)||
+      (x.package||"").toLowerCase().includes(searchQuery);
+  });
+
   if(filterStatus==="active")r=r.filter(function(x){return x.status!=="returned";});
   else if(filterStatus==="returned")r=r.filter(function(x){return x.status==="returned";});
+
   if(filterSeasonal==="seasonal")r=r.filter(function(x){return x.isSeasonal;});
   else if(filterSeasonal==="regular")r=r.filter(function(x){return !x.isSeasonal;});
+
+  var d=new Date();
+  var tomorrow=new Date(d);
+  tomorrow.setDate(tomorrow.getDate()+1);
+  var toISO=function(x){
+    return x.getFullYear()+"-"+String(x.getMonth()+1).padStart(2,"0")+"-"+String(x.getDate()).padStart(2,"0");
+  };
+
+  if(filterDate==="today"){
+    r=r.filter(function(x){return x.startISO===today;});
+  }else if(filterDate==="tomorrow"){
+    r=r.filter(function(x){return x.startISO===toISO(tomorrow);});
+  }else if(filterDate==="week"){
+    var monday=new Date(d);
+    monday.setDate(monday.getDate()-((monday.getDay()+6)%7));
+    var sunday=new Date(monday);
+    sunday.setDate(sunday.getDate()+6);
+    var start=toISO(monday),end=toISO(sunday);
+    r=r.filter(function(x){return x.startISO&&x.startISO>=start&&x.startISO<=end;});
+  }else if(filterDate==="custom"&&customDateStart&&customDateEnd){
+    r=r.filter(function(x){
+      return x.startISO&&x.startISO>=customDateStart&&x.startISO<=customDateEnd;
+    });
+  }
+
+  r.sort(compareRentalPickup);
   return r;
+}
+function setDateFilter(value){filterDate=value;renderRentalsView();}
+function applyCustomDateFilter(){
+  var start=document.getElementById("custom-date-start");
+  var end=document.getElementById("custom-date-end");
+  var startValue=start?start.value:"";
+  var endValue=end?end.value:"";
+  if(!startValue||!endValue){
+    alert("Please choose both a start date and an end date.");
+    return;
+  }
+  if(startValue>endValue){
+    alert("The start date must be on or before the end date.");
+    return;
+  }
+  customDateStart=startValue;
+  customDateEnd=endValue;
+  filterDate="custom";
+  renderRentalsView();
+}
+function clearCustomDateFilter(){
+  customDateStart="";
+  customDateEnd="";
+  filterDate="all";
+  renderRentalsView();
+}
+function toggleDateSort(){dateSort=dateSort==="asc"?"desc":"asc";renderRentalsView();}
+function compareRentalPickup(a,b){
+  if(!a.startISO&&!b.startISO)return 0;
+  if(!a.startISO)return 1;
+  if(!b.startISO)return -1;
+  var result=a.startISO.localeCompare(b.startISO);
+  return dateSort==="asc"?result:-result;
 }
 function todayISO(){var d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 function isOperational(r,today){
