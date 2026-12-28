@@ -272,20 +272,76 @@ function numOrNull(v) {
 
 // Handles both "2026-03-19" and the compact "20260318" format seen in
 // one real order. Always returns a UTC-noon Date to avoid timezone rollback.
-function parseFlexibleDate(raw) {
+function parseFlexibleDate(raw, referenceDate) {
   if (!raw) return null;
   const s = String(raw).trim();
+
+  // Full-year formats always retain their explicitly supplied year.
   let m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
   if (m) return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+
   m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
   if (m) return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+
+  // Handle dates such as "Jan 5", "January 5" and "5 Jan".
+  const monthFirst = /^([A-Za-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?$/i.exec(s);
+  const dayFirst = /^(\d{1,2})\s+([A-Za-z]+)\.?$/i.exec(s);
+
+  if (monthFirst || dayFirst) {
+    const months = {
+      jan:0, feb:1, mar:2, apr:3, may:4, jun:5,
+      jul:6, aug:7, sep:8, oct:9, nov:10, dec:11
+    };
+
+    const monthName = monthFirst ? monthFirst[1] : dayFirst[2];
+    const day = Number(monthFirst ? monthFirst[2] : dayFirst[1]);
+    const month = months[monthName.slice(0, 3).toLowerCase()];
+
+    if (month === undefined || day < 1 || day > 31) return null;
+
+    // Use the Shopify order creation date as the year reference.
+    const refString = String(referenceDate || "").trim();
+    const refMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(refString);
+
+    let refYear, refMonth, refDay;
+
+    if (refMatch) {
+      refYear = Number(refMatch[1]);
+      refMonth = Number(refMatch[2]) - 1;
+      refDay = Number(refMatch[3]);
+    } else {
+      const ref = refString ? new Date(refString) : new Date();
+      if (isNaN(ref.getTime())) return null;
+      refYear = ref.getUTCFullYear();
+      refMonth = ref.getUTCMonth();
+      refDay = ref.getUTCDate();
+    }
+
+    // A pickup earlier in the calendar year than the order date
+    // is treated as the following year.
+    let year = refYear;
+    if (month < refMonth || (month === refMonth && day < refDay)) {
+      year++;
+    }
+
+    // Also handle February 29 by finding the next valid leap year.
+    for (let i = 0; i < 8; i++) {
+      const candidate = new Date(Date.UTC(year + i, month, day));
+      if (candidate.getUTCMonth() === month && candidate.getUTCDate() === day) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  // Other explicitly dated Shopify values retain their existing parsing.
   const d = new Date(s);
   return isNaN(d.getTime()) ? null : d;
 }
 
 // Returns YYYY-MM-DD string (UTC) for reliable date comparisons.
-function toISODate(raw) {
-  const dt = parseFlexibleDate(raw);
+function toISODate(raw, referenceDate) {
+  const dt = parseFlexibleDate(raw, referenceDate);
   if (!dt) return null;
   const yr  = dt.getUTCFullYear();
   const mo  = String(dt.getUTCMonth() + 1).padStart(2, "0");
@@ -433,8 +489,8 @@ function mapGroupToRental(order, group) {
   // display strings — so timezone bugs and null-end-date issues can't occur.
 
   const rawStart = props["pickup-date"] || order.created_at || null;
-  const startISO = toISODate(rawStart);
-  const startDate = fmtDate(rawStart);
+  const startISO = toISODate(rawStart, order.created_at);
+  const startDate = fmtDate(startISO);
 
   const days    = seasonalInfo.seasonal ? null : parseDaysFromVariant(primary.lineItem);
   const endISO  = (!seasonalInfo.seasonal && startISO) ? addDays(startISO, days - 1) : null;

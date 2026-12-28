@@ -40,6 +40,31 @@ const hook = (o) => { const b = JSON.stringify(o); return webhook.handler({ http
   r = mapOrderToRentals(order([line("Snowboard Rental Package", "x", "SBRP", ["Phil", "Norman"], { "pickup-date": "20260403" })]), "rental")[0];
   t("compact 20260403 pickup date parsed; snowboard detected", r.startISO === "2026-04-03" && r.rentalType === "Snowboard");
 
+  const yearlessNextYear = mapOrderToRentals(order([
+    line("Adult Ski Rental Package", "x", "ASRP", ["A", "B"], { "pickup-date": "Jan 5" })
+  ], { created_at: "2026-12-28T10:00:00-05:00" }), "rental")[0];
+  t("yearless Jan 5 resolves to 2027 for a Dec 28, 2026 order",
+    yearlessNextYear.startISO === "2027-01-05" && yearlessNextYear.endISO === "2027-01-05");
+
+  const yearlessSameYear = mapOrderToRentals(order([
+    line("Adult Ski Rental Package", "x", "ASRP", ["A", "B"], { "pickup-date": "January 5" })
+  ], { created_at: "2026-01-02T10:00:00-05:00" }), "rental")[0];
+  t("yearless January 5 stays in 2026 for a Jan 2 order",
+    yearlessSameYear.startISO === "2026-01-05");
+
+  const explicitPastYear = mapOrderToRentals(order([
+    line("Adult Ski Rental Package", "x", "ASRP", ["A", "B"], { "pickup-date": "2025-12-30" })
+  ], { created_at: "2026-12-28T10:00:00-05:00" }), "rental")[0];
+  t("explicit 2025 pickup date is never changed to another year",
+    explicitPastYear.startISO === "2025-12-30");
+
+  const newYearRental = mapOrderToRentals(order([
+    line("Adult Ski Rental Package", "x", "ASRP", ["A", "B"], { "pickup-date": "2026-12-31" }, "2 for 3")
+  ]), "rental")[0];
+  t("three-day rental starting Dec 31 ends Jan 2 in the following year",
+    newYearRental.startISO === "2026-12-31" && newYearRental.endISO === "2027-01-02");
+
+
   group("B. Delivery orders");
   r = mapOrderToRentals(order([ski], { shipping_lines: [{ title: "Local Delivery" }], shipping_address: { address1: "12 Mountain Rd", address2: "Unit 4", city: "Collingwood", province: "ON", zip: "L9Y 1A1" } }), "rental")[0];
   t("flagged as delivery with the full address", r.isDelivery === true && r.deliveryAddress === "12 Mountain Rd, Unit 4, Collingwood, ON, L9Y 1A1");
