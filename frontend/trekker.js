@@ -105,6 +105,12 @@ function dinBadgeHTML(w, hft, hin, bsl, age, exp, skt) {
 }
 
 
+function experienceFromSkierType(skierType) {
+  var t = String(skierType || "").toLowerCase();
+  if (t.indexOf("type iii") !== -1) return "Advanced";
+  if (t.indexOf("type ii") !== -1) return "Intermediate";
+  return "Beginner";
+}
 function recommendedLength(weightLbs, heightFt, heightIn, experience, rentalType) {
   if (!heightFt) return null;
   var cm=(parseInt(heightFt||0)*30.48)+(parseInt(heightIn||0)*2.54);
@@ -531,11 +537,6 @@ function renderSetupView(r){
           '<div class="form-group"><label class="form-label">Age</label><input class="form-input" id="su-age" type="number" placeholder="age" value="'+(r.age||"")+'" oninput="liveCalc()"/></div>'+
           '<div class="form-group"><label class="form-label">Shoe Size (US)</label><input class="form-input" id="su-shoe" type="number" placeholder="e.g. 9" step="0.5" value="'+(r.shoe||"")+'"/></div>'+
           '<div class="form-group"><label class="form-label">BSL (mm)</label><input class="form-input" id="su-bsl" type="number" placeholder="e.g. 310" value="'+(r.bsl||"")+'" oninput="liveCalc()"/></div>'+
-          '<div class="form-group"><label class="form-label">Ability Level</label>'+
-            '<select class="form-select" id="su-exp" onchange="liveCalc()">'+
-              ['Beginner','Novice','Intermediate','Advanced','Expert'].map(function(x){return'<option'+(x===r.experience?' selected':'')+'>'+x+'</option>';}).join('')+
-            '</select>'+
-          '</div>'+
           '<div class="form-group"><label class="form-label">Skier Type</label>'+
             '<select class="form-select" id="su-type" onchange="liveCalc()">'+
               ['Type I (Beginner/Cautious)','Type II (Intermediate)','Type III (Advanced/Aggressive)'].map(function(x){return'<option'+(x===r.skierType?' selected':'')+'>'+x+'</option>';}).join('')+
@@ -582,8 +583,8 @@ function liveCalc(){
   var hin=parseInt(document.getElementById("su-hin")&&document.getElementById("su-hin").value||0);
   var bsl=parseFloat(document.getElementById("su-bsl")&&document.getElementById("su-bsl").value||0);
   var age=parseInt(document.getElementById("su-age")&&document.getElementById("su-age").value||0);
-  var exp=(document.getElementById("su-exp")&&document.getElementById("su-exp").value)||"Intermediate";
   var skt=(document.getElementById("su-type")&&document.getElementById("su-type").value)||"Type II (Intermediate)";
+  var exp=experienceFromSkierType(skt);
   var rt=(document.getElementById("su-rt")&&document.getElementById("su-rt").value)||"Ski";
   var isSnow=rt.toLowerCase().includes("snowboard");
   var dinEl=document.getElementById("din-disp"),recEl=document.getElementById("rec-disp");
@@ -630,8 +631,8 @@ function applySetup(r){
   r.bsl=parseFloat((document.getElementById("su-bsl")||{}).value)||r.bsl;
   r.age=parseInt((document.getElementById("su-age")||{}).value)||r.age;
   r.shoe=parseFloat((document.getElementById("su-shoe")||{}).value)||r.shoe;
-  r.experience=(document.getElementById("su-exp")||{}).value||r.experience;
   r.skierType=(document.getElementById("su-type")||{}).value||r.skierType;
+  r.experience=experienceFromSkierType(r.skierType);
   r.rentalType=(document.getElementById("su-rt")||{}).value||r.rentalType;
   var isSnow=r.rentalType.toLowerCase().includes("snowboard");
   r.din=isSnow?null:calcDIN(r.weight,r.heightFt,r.heightIn,r.bsl,r.age,r.experience,r.skierType);
