@@ -164,6 +164,7 @@ function rowToClient(row){
     isDelivery: !!row.is_delivery, deliveryAddress: row.delivery_address||null,
     shopifyCancelledAt: row.shopify_cancelled_at||null, shopifyCancelNote: row.shopify_cancel_note||null,
     waiverIntakeId: row.waiver_intake_id||null, waiverSignedAt: row.waiver_signed_at||null, waiverSignedName: row.waiver_signed_name||null,
+    extensionPaymentRequired: !!row.extension_payment_required, extensionPaymentNote: row.extension_payment_note||null, extensionPaymentPaidAt: row.extension_payment_paid_at||null,
     phone: row.phone, email: row.email, waiver: row.waiver, isMinor: row.is_minor,
     isReturning: row.is_returning, isOverdue: row.is_overdue, din: row.din, weight: row.weight,
     heightFt: row.height_ft, heightIn: row.height_in, shoe: row.shoe, bsl: row.bsl, age: row.age,
@@ -189,6 +190,7 @@ function clientToRow(r){
     is_delivery: !!r.isDelivery, delivery_address: r.deliveryAddress||null,
     shopify_cancelled_at: r.shopifyCancelledAt||null, shopify_cancel_note: r.shopifyCancelNote||null,
     waiver_intake_id: r.waiverIntakeId||null, waiver_signed_at: r.waiverSignedAt||null, waiver_signed_name: r.waiverSignedName||null,
+    extension_payment_required: !!r.extensionPaymentRequired, extension_payment_note: r.extensionPaymentNote||null, extension_payment_paid_at: r.extensionPaymentPaidAt||null,
     phone: r.phone||null, email: r.email||null, waiver: !!r.waiver, is_minor: !!r.isMinor,
     is_returning: !!r.isReturning, is_overdue: !!r.isOverdue,
     din: (r.din===undefined||r.din==="")?null:r.din,
@@ -472,6 +474,7 @@ function renderCard(r){
   var qb=r.isSeasonal?'<span class="badge" style="background:#1864ab;color:#fff;">SEASONAL'+(r.ageGroup?" · "+r.ageGroup.toUpperCase():"")+'</span>':"";
   var db=r.isDelivery?'<span class="badge" style="background:#e8590c;color:#fff;">🚚 DELIVERY</span>':"";
   var xb=r.shopifyCancelledAt?'<span class="badge" style="background:#c92a2a;color:#fff;">CANCELLED</span>':"";
+  var epb=r.extensionPaymentRequired?'<span class="badge" style="background:#c92a2a;color:#fff;">⚠ EXTENSION PAYMENT REQUIRED</span>':"";
   var wb=r.waiver?'<span class="badge badge-waiver"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Waiver</span>':'<span class="badge badge-nowaiver"><svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>No Waiver</span>';
   var rb=r.isReturning?'<span class="badge badge-returning"><svg viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>Returning</span>':"";
   var mb=r.isMinor?'<span class="badge badge-minor">👤 Minor</span>':"";
@@ -492,7 +495,7 @@ function renderCard(r){
     '</div>':"";
   return'<div class="rcard'+sel+'" id="rcard-'+r.id+'" onclick="selectRental('+r.id+')">'+
     '<div class="rcard-top"><div><div class="rcard-name">'+r.name+'</div><div class="rcard-pkg">'+r.package+'</div></div>'+ot+'</div>'+
-    '<div class="rcard-badges">'+xb+qb+db+sb+pb+rb+wb+mb+'</div>'+
+    '<div class="rcard-badges">'+xb+epb+qb+db+sb+pb+rb+wb+mb+'</div>'+
     '<div class="rcard-info"><div class="rcard-info-row"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'+r.startDate+' → '+r.endDate+(r.isSeasonal?'':' · '+r.days+' day'+(r.days!==1?'s':''))+'</div>'+ct+'</div>'+
     '<div class="rcard-actions">'+pa+'</div>'+sa+'</div>';
 }
@@ -522,7 +525,7 @@ function renderSetupView(r){
   c.innerHTML=
     '<div class="setup-header">'+
       '<button class="detail-back" onclick="showView(\'rentals\')"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>'+
-      '<div style="flex:1"><div class="detail-title">Equipment Setup</div><span class="detail-sub">'+r.name+' · '+r.package+'</span></div>'+
+      '<div style="flex:1"><div class="detail-title">Equipment Setup</div><span class="detail-sub">'+r.name+' · '+r.package+' · '+(r.order?("Order "+r.order):"Walk-In")+(r.rentalType?" · "+r.rentalType:"")+'</span></div>'+
       '<span class="setup-status-badge">'+r.status+'</span>'+
     '</div>'+
     '<div class="setup-body">'+
@@ -633,13 +636,27 @@ function applySetup(r){
   r.shoe=parseFloat((document.getElementById("su-shoe")||{}).value)||r.shoe;
   r.skierType=(document.getElementById("su-type")||{}).value||r.skierType;
   r.experience=experienceFromSkierType(r.skierType);
-  r.rentalType=(document.getElementById("su-rt")||{}).value||r.rentalType;
-  var isSnow=r.rentalType.toLowerCase().includes("snowboard");
+  var oldType=r.rentalType||((r.package||"").toLowerCase().includes("snowboard")?"Snowboard":"Ski");
+  var oldPackage=r.package||"";
+  var newType=(document.getElementById("su-rt")||{}).value||oldType;
+  var isSnow=newType.toLowerCase().includes("snowboard");
+  if(oldType!==newType){
+    var oldDefaults=getDefaultEquipment(oldPackage);
+    var currentDefaults=Array.isArray(r.equipment)?r.equipment:[];
+    var equipmentUntouched=oldDefaults.length===currentDefaults.length&&oldDefaults.every(function(x,i){return x===currentDefaults[i];});
+    if(equipmentUntouched){
+      var newPackage=oldPackage.replace(/snowboard|ski/ig,isSnow?"Snowboard":"Ski");
+      r.equipment=getDefaultEquipment(newPackage);
+    }
+    r.package=oldPackage.replace(/snowboard|ski/ig,isSnow?"Snowboard":"Ski");
+  }
+  r.rentalType=newType;
   r.din=isSnow?null:calcDIN(r.weight,r.heightFt,r.heightIn,r.bsl,r.age,r.experience,r.skierType);
   var eq=collectEquip();if(eq.length)r.equipment=eq;
 }
 function saveSetup(id){
   var r=rentals.find(function(x){return x.id===id;});if(!r)return;
+  if(!r.waiver){showToast("Signed waiver required before releasing equipment","error");openWaiverModal(id);return;}
   applySetup(r);r.status="out";persistRental(r);
   showToast(r.name+" — setup saved, rental Out ✓","success");showView("rentals");
 }
@@ -668,6 +685,7 @@ function openProfile(id){
         (r.isDelivery?row("Delivery Address",r.deliveryAddress||'<span style="color:#e03131;">Not captured — check Shopify order directly</span>'):"")+
         (r.shopifyCancelledAt?row("Shopify order",'<span style="color:#c92a2a;font-weight:600;">'+esc(r.shopifyCancelNote||"Cancelled")+(r.status==="out"?" — gear is still out, confirm it comes back":"")+'</span>'):"")+
         row("Waiver",'<span style="color:'+(r.waiver?"#2f9e44":"#e03131")+'">'+(r.waiver?"✓ Signed":"Not signed")+'</span>'+(r.waiverIntakeId?' · <a href="#" onclick="viewWaiver('+r.waiverIntakeId+');return false;">View signed copy</a>':''))+
+        (r.extensionPaymentRequired?row("Extension Payment",'<span style="color:#c92a2a;font-weight:700;">PAYMENT REQUIRED</span>'+(r.extensionPaymentNote?' · '+esc(r.extensionPaymentNote):'')):(r.extensionPaymentPaidAt?row("Extension Payment",'<span style="color:#2f9e44;font-weight:700;">Paid</span>'):""))+
         (r.isMinor?row("Guardian",r.notes||"Not recorded"):"")+
       '</div>'+
       '<div class="detail-section"><div class="detail-section-title">Measurements</div>'+
@@ -680,6 +698,8 @@ function openProfile(id){
       '<div style="padding:12px;display:flex;flex-direction:column;gap:8px;">'+
         (r.status!=="returned"?
           '<button class="btn-primary" onclick="openSetupWorkflow('+r.id+')" style="background:#1971c2;">⚙ Setup Equipment</button>'+
+          (r.status==="out"&&!r.isSeasonal?'<button class="btn-primary" onclick="extendRental('+r.id+')" style="background:#e8590c;">📞 Record Phone Extension</button>':"")+
+          (r.extensionPaymentRequired?'<button class="btn-primary" onclick="markExtensionPaid('+r.id+')" style="background:#2f9e44;">✓ Mark Extension Paid</button>':"")+
           '<button class="btn-primary" onclick="markSetupDone('+r.id+')" style="background:#2f9e44;">✓ Mark Out</button>'+
           '<button class="btn-primary" onclick="openWaiverModal('+r.id+')" style="background:'+(r.waiver?"#9ca3af":"#6b7280")+'">'+(r.waiver?"✓ Waiver Signed":"📋 Sign Waiver")+'</button>'+
           '<button class="btn-primary" onclick="markReturned('+r.id+')" style="background:#6b7280;">↩ Mark Returned</button>':
@@ -715,11 +735,53 @@ function renderSettingsView(){
   '</div>';
 }
 
+/* Phone-in extensions are deliberately flagged unpaid until staff confirms payment. */
+function applyRentalExtension(id,newEndISO){
+  var r=rentals.find(function(x){return x.id===id;});if(!r)return false;
+  if(r.isSeasonal){showToast("Seasonal rentals do not use return-date extensions","error");return false;}
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(newEndISO||""))){showToast("Enter the new return date as YYYY-MM-DD","error");return false;}
+  var next=new Date(newEndISO+"T00:00:00");
+  if(isNaN(next.getTime())||next.toISOString().slice(0,10)!==newEndISO){showToast("That return date is invalid","error");return false;}
+  if(r.endISO&&newEndISO<=r.endISO){showToast("New return date must be after the current return date","error");return false;}
+  r.endISO=newEndISO;
+  r.endDate=next.toLocaleDateString("en-CA",{month:"short",day:"numeric"});
+  if(r.startISO){var start=new Date(r.startISO+"T00:00:00");r.days=Math.max(1,Math.round((next-start)/86400000));}
+  r.extensionPaymentRequired=true;
+  r.extensionPaymentPaidAt=null;
+  r.extensionPaymentNote="Phone extension — payment outstanding";
+  persistRental(r);
+  showToast("Return date extended — PAYMENT REQUIRED","error");
+  renderRentalsView();
+  if(currentView==="profile")openProfile(id);
+  return true;
+}
+function extendRental(id){
+  var r=rentals.find(function(x){return x.id===id;});if(!r)return;
+  var proposed=typeof prompt==="function"?prompt("Enter the new return date (YYYY-MM-DD):",r.endISO||""):"";
+  if(proposed===null||proposed==="")return;
+  applyRentalExtension(id,String(proposed).trim());
+}
+function recordExtensionPayment(id){
+  var r=rentals.find(function(x){return x.id===id;});if(!r||!r.extensionPaymentRequired)return false;
+  r.extensionPaymentRequired=false;
+  r.extensionPaymentPaidAt=new Date().toISOString();
+  r.extensionPaymentNote="Paid";
+  persistRental(r);
+  showToast("Extension payment recorded ✓","success");
+  renderRentalsView();
+  if(currentView==="profile")openProfile(id);
+  return true;
+}
+function markExtensionPaid(id){
+  if(typeof confirm==="function"&&!confirm("Confirm payment has been received for this rental extension?"))return;
+  recordExtensionPayment(id);
+}
+
 /* ═══════════════════════════════════════════════════
    RENTAL ACTIONS
 ═══════════════════════════════════════════════════ */
 function selectRental(id){selectedId=id;var l=document.getElementById("rental-list");if(l)l.innerHTML=renderRentalList();}
-function markSetupDone(id){var r=rentals.find(function(x){return x.id===id;});if(!r)return;r.status="out";persistRental(r);showToast("Rental marked Out ✓","success");showView("rentals");}
+function markSetupDone(id){var r=rentals.find(function(x){return x.id===id;});if(!r)return;if(!r.waiver){showToast("Signed waiver required before releasing equipment","error");openWaiverModal(id);return;}r.status="out";persistRental(r);showToast("Rental marked Out ✓","success");showView("rentals");}
 function markReturned(id){
   var r=rentals.find(function(x){return x.id===id;});if(!r)return;
   if(r.status==="returned"){showToast("Already returned","");return;}
@@ -738,6 +800,7 @@ function openStatusModal(id){
 }
 function setStatus(id,status){
   var r=rentals.find(function(x){return x.id===id;});if(!r)return;
+  if(status==="out"&&!r.waiver){showToast("Signed waiver required before releasing equipment","error");closeModal("modal-status");openWaiverModal(id);return;}
   r.status=status;r.isOverdue=status==="overdue";persistRental(r);
   closeModal("modal-status");showToast("Status → "+status,"success");
   if(currentView==="profile")openProfile(id);else renderRentalsView();

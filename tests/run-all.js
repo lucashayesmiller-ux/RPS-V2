@@ -1,7 +1,7 @@
 // Runs every suite in a fresh process and prints one verdict:  npm test
 const { spawnSync } = require("child_process"), path = require("path");
 let ok = true;
-["din.test.js", "flows.test.js", "intake.test.js", "shopify-sync.test.js", "seasonal-sizing.test.js", "deploy.test.js"].forEach((f) => {
+["din.test.js", "flows.test.js", "intake.test.js", "shopify-sync.test.js", "seasonal-sizing.test.js", "operations.test.js", "deploy.test.js"].forEach((f) => {
   const r = spawnSync(process.execPath, [path.join(__dirname, f)], { encoding: "utf8" });
   const lines = (r.stdout || "").trim().split("\n"); const last = lines[lines.length - 1];
   const fails = lines.filter((l) => /FAIL/.test(l));
